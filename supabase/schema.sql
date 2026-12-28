@@ -100,6 +100,8 @@ create table public.projects (
   edited_url      public.link,
   edited_at       timestamptz,
   videos          jsonb not null default '[]',
+  links           jsonb not null default '[]',   -- קישורים נוספים של העורך
+  editor_notes    text not null default '' check (length(editor_notes) <= 5000),  -- משותף לעורך ולמנהל. notes הוא של המנהל בלבד
   price           numeric(10,2) not null default 0 check (price >= 0),
   price_manual    boolean not null default false,
   vat             numeric(5,2) not null default 18,
@@ -117,7 +119,8 @@ create table public.projects (
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),
   constraint styles_within_total check (n_basic + n_classic + n_advanced + n_premium <= videos_total),
-  constraint videos_is_list check (jsonb_typeof(videos) = 'array')
+  constraint videos_is_list check (jsonb_typeof(videos) = 'array'),
+  constraint links_is_list check (jsonb_typeof(links) = 'array' and jsonb_array_length(links) <= 50)
 );
 create index projects_client on public.projects (client_id);
 create index projects_editor on public.projects (editor_id);
@@ -279,7 +282,7 @@ begin
       'n_advanced', p.n_advanced, 'n_premium', p.n_premium, 'deadline', p.deadline,
       'creative_url', p.creative_url, 'examples_url', p.examples_url, 'raw_url', p.raw_url,
       'raw_url_2', p.raw_url_2, 'edited_url', p.edited_url, 'edited_at', p.edited_at,
-      'videos', p.videos, 'pay', p.editor_pay, 'pay_on', p.editor_paid_on)) into rows
+      'videos', p.videos, 'links', p.links, 'editor_notes', p.editor_notes, 'pay', p.editor_pay, 'pay_on', p.editor_paid_on)) into rows
     from public.projects p join public.clients c on c.id = p.client_id where p.editor_id = me.id;
   else
     select jsonb_agg(jsonb_build_object(
@@ -295,14 +298,14 @@ begin
     'is_admin', me.is_admin, 'color', me.color, 'work', coalesce(rows, '[]'::jsonb));
 end $$;
 
--- עורך: תיקייה ערוכה, רשימת סרטונים וסיום. צלם: חומרים ומיקום. כל שדה אחר נדחה.
+-- עורך: כל הקישורים, הערות, רשימת סרטונים וסיום. צלם: חומרים ומיקום. כל שדה אחר נדחה.
 create function public.my_update(project uuid, patch jsonb) returns void
 language plpgsql security definer set search_path = '' as $$
-declare me public.staff; allowed text[]; v jsonb; list jsonb := '[]';
+declare me public.staff; allowed text[]; v jsonb; list jsonb := '[]'; more jsonb := '[]';
 begin
   select * into me from public.staff where user_id = auth.uid() and active;
   if not found then raise exception 'forbidden' using errcode = '42501'; end if;
-  allowed := case me.kind when 'editor' then array['edited_url','videos','done'] else array['raw_url','raw_url_2','shoot_location'] end;
+  allowed := case me.kind when 'editor' then array['creative_url','examples_url','raw_url','raw_url_2','edited_url','videos','links','editor_notes','done'] else array['raw_url','raw_url_2','shoot_location'] end;
   if jsonb_typeof(patch) <> 'object' or exists (select 1 from jsonb_object_keys(patch) k where k <> all (allowed)) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
@@ -315,7 +318,20 @@ begin
           'style', coalesce(v ->> 'style', ''), 'url', (v ->> 'url')::public.link);
       end loop;
     end if;
+    if patch ? 'links' then
+      if jsonb_typeof(patch -> 'links') <> 'array' then raise exception 'bad_links'; end if;
+      for v in select * from jsonb_array_elements(patch -> 'links') loop
+        if v ->> 'url' is null then raise exception 'bad_links'; end if;
+        more := more || jsonb_build_object('title', left(coalesce(v ->> 'title', ''), 200), 'url', (v ->> 'url')::public.link);
+      end loop;
+    end if;
     update public.projects p set
+      creative_url = case when patch ? 'creative_url' then (patch ->> 'creative_url')::public.link else p.creative_url end,
+      examples_url = case when patch ? 'examples_url' then (patch ->> 'examples_url')::public.link else p.examples_url end,
+      raw_url    = case when patch ? 'raw_url' then (patch ->> 'raw_url')::public.link else p.raw_url end,
+      raw_url_2  = case when patch ? 'raw_url_2' then (patch ->> 'raw_url_2')::public.link else p.raw_url_2 end,
+      links      = case when patch ? 'links' then more else p.links end,
+      editor_notes = case when patch ? 'editor_notes' then left(coalesce(patch ->> 'editor_notes', ''), 5000) else p.editor_notes end,
       edited_url = case when patch ? 'edited_url' then (patch ->> 'edited_url')::public.link else p.edited_url end,
       videos     = case when patch ? 'videos' then list else p.videos end,
       edited_at  = case when not patch ? 'done' then p.edited_at

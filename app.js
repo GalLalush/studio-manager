@@ -729,7 +729,7 @@ function projectPanel(p, clientId) {
   p = p || {
     client_id: clientId || "", month: S.allMonths ? thisMonth() : S.month, supplier_id: first?.id || null, no_creative: false, videos_total: first?.default_videos || 5,
     n_basic: 0, n_classic: 0, n_advanced: 0, n_premium: 0, shoot_days: 1, shoot_location: "", videos: [], price: 0, vat: S.settings[0]?.vat ?? 18,
-    price_manual: false, editor_pay_manual: false, photographer_pay_manual: false, paid: false, notes: "",
+    price_manual: false, editor_pay_manual: false, photographer_pay_manual: false, paid: false, notes: "", links: [], editor_notes: "",
   };
   const cur = { ...p };
   const c = by(S.clients, p.client_id);
@@ -810,14 +810,14 @@ function projectPanel(p, clientId) {
     h("section", { class: "sec" }, h("h3", {}, "עריכה"),
       field("עורך", editorBox), field("דדליין (שבוע מיום הצילום)", deadline),
       linkField("edited_url", "קישור לתיקייה הערוכה", p.edited_url), box("edited", !!p.edited_at, "העריכה הסתיימה"),
-      videoList(p.videos)),
+      videoList(p.videos), linkList(p.links), notesField(p.editor_notes, "הערות משותפות עם העורך")),
     h("section", { class: "sec" }, h("h3", {}, "תשלום של הלקוח"), price.el,
       h("div", { class: "field" }, h("span", {}, "שולם?"), h("label", { class: "check" }, h("input", { type: "checkbox", name: "paid", checked: p.paid }), "שולם")),
       gross, field("תאריך תשלום", dateInput("paid_on", p.paid_on)),
       linkField("payment_url", "קישור לתשלום", p.payment_url), linkField("invoice_url", "קישור לחשבונית מס", p.invoice_url)),
     h("section", { class: "sec" }, h("h3", {}, "תשלום לצוות"), ePay.el, pPay.el,
       field("שולם לעורך בתאריך", dateInput("editor_paid_on", p.editor_paid_on)), field("שולם לצלם בתאריך", dateInput("photographer_paid_on", p.photographer_paid_on))),
-    h("section", { class: "sec" }, h("h3", {}, "הערות"), h("textarea", { class: "wide", name: "notes", rows: 3, maxlength: 5000, "aria-label": "הערות", value: p.notes })),
+    h("section", { class: "sec" }, h("h3", {}, "הערות פרטיות, רק אתה רואה"), h("textarea", { class: "wide", name: "notes", rows: 3, maxlength: 5000, "aria-label": "הערות", value: p.notes })),
   ], {
     saveText: isNew ? "פתיחת הפרויקט" : "שמירה",
     save: async (f) => {
@@ -840,6 +840,8 @@ function projectPanel(p, clientId) {
       row.photographer_id = photographer.value || null;
       row.edited_at = f.edited.checked ? p.edited_at || new Date().toISOString() : null;
       row.videos = readVideos(f, row.videos_total);
+      row.links = readLinks(f);
+      row.editor_notes = f.editor_notes.value.trim();
       for (const k of ["price", "editor_pay", "photographer_pay"]) {
         row[k + "_manual"] = cur[k + "_manual"];
         if (cur[k + "_manual"]) {
@@ -878,9 +880,39 @@ function videoList(videos) {
   return h("div", { class: "field wide" }, h("span", {}, "קישורים לסרטונים, אחד אחד (לא חובה)"), box,
     h("button", { type: "button", class: "btn small", onclick: () => { add({}); box.lastChild.querySelector("input").focus(); } }, "הוספת סרטון"));
 }
+const notesField = (value, label) => field(label, h("textarea", { name: "editor_notes", rows: 4, maxlength: 5000, value }), "wide");
+// קישורים חופשיים, עם שם לכל קישור
+function linkList(links) {
+  const box = h("div", { class: "vids" });
+  const add = (v) => box.append(h("div", { class: "vid two" },
+    text("", v.title, { class: "l-title", placeholder: "שם הקישור", "aria-label": "שם הקישור", maxlength: 200 }),
+    text("", v.url, { class: "l-url", dir: "ltr", inputmode: "url", placeholder: "https://", "aria-label": "כתובת הקישור" }),
+    h("button", { type: "button", class: "btn small danger", "aria-label": "הסרת הקישור", onclick: (e) => {
+      const form = box.closest("form");
+      e.currentTarget.closest(".vid").remove();
+      form.dispatchEvent(new Event("input"));
+    } }, "×")));
+  links.forEach(add);
+  return h("div", { class: "field wide" }, h("span", {}, "קישורים נוספים"), box,
+    h("button", { type: "button", class: "btn small", onclick: () => { add({}); box.lastChild.querySelector("input").focus(); } }, "הוספת קישור"));
+}
+function readLinks(f) {
+  const out = [];
+  for (const r of f.querySelectorAll(".vid.two")) {
+    const title = r.querySelector(".l-title").value.trim(), u = r.querySelector(".l-url");
+    if (!title && !u.value.trim()) continue;
+    let url = null;
+    try { url = cleanUrl(u.value); } catch { /* מטופל בשורה הבאה */ }
+    if (!url) { u.focus(); throw show("אחד הקישורים הנוספים ריק או לא תקין."); }
+    out.push({ title, url });
+  }
+  if (out.length > 50) throw show("אפשר להוסיף עד 50 קישורים.");
+  return out;
+}
+const sameList = (a, b, keys) => JSON.stringify(a.map((x) => keys.map((k) => x[k] ?? null))) === JSON.stringify(b.map((x) => keys.map((k) => x[k] ?? null)));
 function readVideos(f, max) {
   const out = [];
-  for (const r of f.querySelectorAll(".vid")) {
+  for (const r of f.querySelectorAll(".vid:not(.two)")) {
     const title = r.querySelector(".v-title").value.trim(), style = r.querySelector(".v-style").value, u = r.querySelector(".v-url");
     if (!title && !u.value.trim()) continue;
     let url;
@@ -895,7 +927,7 @@ const FIELD_NAMES = {
   created: "הפרויקט נפתח", month: "חודש", supplier_id: "ספק", no_creative: "בלי קריאייטיב", creative_on: "פגישת קריאייטיב", creative_url: "קישור קריאייטיב",
   examples_url: "סרטונים לדוגמה", videos_total: "כמות סרטונים", n_basic: "בייסיק", n_classic: "קלאסיק", n_advanced: "אדוונס", n_premium: "פרימיום",
   photographer_id: "צלם", shoot_days: "ימי צילום", shoot_on: "יום צילום", shoot_location: "מיקום", raw_url: "חומר גולמי", raw_url_2: "חומר גולמי נוסף",
-  editor_id: "עורך", deadline: "דדליין", edited_url: "תיקייה ערוכה", edited_at: "סיום עריכה", videos: "קישורי סרטונים", price: "סכום ללקוח", vat: "מע״מ",
+  editor_id: "עורך", deadline: "דדליין", edited_url: "תיקייה ערוכה", edited_at: "סיום עריכה", videos: "קישורי סרטונים", links: "קישורים נוספים", editor_notes: "הערות העורך", price: "סכום ללקוח", vat: "מע״מ",
   paid: "שולם", paid_on: "תאריך תשלום", payment_url: "קישור לתשלום", invoice_url: "חשבונית מס", editor_pay: "תשלום לעורך", editor_paid_on: "שולם לעורך",
   photographer_pay: "תשלום לצלם", photographer_paid_on: "שולם לצלם", client_id: "לקוח",
 };
@@ -910,7 +942,7 @@ async function historyDialog(p) {
     if (k === "client_id") return by(S.clients, v)?.name || "הוסר";
     if (v === "true" || v === "false") return v === "true" ? "כן" : "לא";
     if (/_url|_url_2/.test(k)) return "קישור";
-    if (k === "videos") return `קישורים: ${JSON.parse(v).length}`;
+    if (k === "videos" || k === "links") return `קישורים: ${JSON.parse(v).length}`;
     if (k === "month") return monthName(v);
     if (k === "edited_at") return new Date(v).toLocaleDateString("he-IL");
     if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return fmt(v);
@@ -972,7 +1004,7 @@ function workView(box, kind, all, color, open) {
     if (ed) return h("span", { class: "tag " + (p.raw_url ? "go" : "") }, p.raw_url ? "אפשר לערוך" : "מחכה לחומרים");
     return h("span", { class: "tag " + (p.shoot_on ? "go" : "") }, !p.shoot_on ? "לא תואם" : p.shoot_on < today() ? "להעלות חומרים" : "תואם");
   };
-  const heads = ed ? ["לקוח", "מצב", "סרטונים", "דדליין", "תסריטים", "דוגמאות", "חומר גולמי", "גולמי נוסף", "תיקייה ערוכה", "תשלום"]
+  const heads = ed ? ["לקוח", "מצב", "סרטונים", "דדליין", "תסריטים", "דוגמאות", "חומר גולמי", "גולמי נוסף", "תיקייה ערוכה", "הערות וקישורים", "תשלום"]
     : ["לקוח", "מצב", "טלפון", "סרטונים", "תאריך צילומים", "מיקום", "תסריטים", "קישור סרטונים", "חומרים שהועלו", "תשלום"];
   box.className = "c" + color;
   box.replaceChildren(
@@ -985,7 +1017,8 @@ function workView(box, kind, all, color, open) {
     list.length ? h("div", { class: "sheet" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((t, i) => h("th", { class: i ? "" : "who" }, t)))),
       h("tbody", {}, list.map((p) => h("tr", {}, who(p), td("מצב", "", state(p)),
         ed ? [td("סרטונים", "", video(p)), td("דדליין", "tone-" + deadlineTone(p), deadlineCell(p)), td("תסריטים", "", linkOr(p.creative_url, "תסריטים")), td("דוגמאות", "", linkOr(p.examples_url, "דוגמאות")),
-          td("חומר גולמי", "", linkOr(p.raw_url, "גולמי")), td("גולמי נוסף", "", raw2(p)), td("תיקייה ערוכה", "", linkOr(p.edited_url, "תיקייה"))]
+          td("חומר גולמי", "", linkOr(p.raw_url, "גולמי")), td("גולמי נוסף", "", raw2(p)), td("תיקייה ערוכה", "", linkOr(p.edited_url, "תיקייה")),
+          td("הערות וקישורים", "full extra", p.editor_notes && h("p", { title: p.editor_notes }, p.editor_notes), p.links.length > 0 && h("div", { class: "links" }, p.links.map((v, i) => link(v.url, v.title || `קישור ${i + 1}`))), !p.editor_notes && !p.links.length && none())]
         : [td("טלפון", "", p.phone ? h("a", { href: "tel:" + p.phone.replace(/[^\d+]/g, ""), dir: "ltr" }, p.phone) : none()), td("סרטונים", "", video(p)),
           td("תאריך צילומים", "", date(p.shoot_on), p.shoot_days > 1 && h("small", {}, `${p.shoot_days} ימים`)), td("מיקום", "wrap", p.shoot_location || none()),
           td("תסריטים", "", linkOr(p.creative_url, "תסריטים")), td("קישור סרטונים", "", linkOr(p.examples_url, "סרטונים")),
@@ -1003,11 +1036,14 @@ function workPanel(w) {
       row("תחום עיסוק", w.occupation || none()), row("סרטונים", h("span", { class: "styles still" }, h("b", {}, w.videos_total), chips(w).flat().filter((x) => x && !x.classList.contains("miss")))),
       ed ? row("דדליין", deadlineCell(w)) : [row("תאריך צילומים", date(w.shoot_on)), row("טלפון", w.phone ? h("a", { href: "tel:" + w.phone.replace(/[^\d+]/g, ""), dir: "ltr" }, w.phone) : none())],
       row("תשלום", w.pay == null ? none("עוד לא נקבע") : money(w.pay)),
-      row("תסריטים", linkOr(w.creative_url, "פתיחה")), row(ed ? "סרטונים לדוגמה" : "קישור סרטונים", linkOr(w.examples_url, "פתיחה")),
-      ed && [row("חומר גולמי", linkOr(w.raw_url, "פתיחה")), row("חומר גולמי נוסף", linkOr(w.raw_url_2, "פתיחה"))]),
-    ed ? h("section", { class: "sec" }, h("h3", {}, "מה אני ממלא"),
+      !ed && [row("תסריטים", linkOr(w.creative_url, "פתיחה")), row("קישור סרטונים", linkOr(w.examples_url, "פתיחה"))]),
+    ed ? [h("section", { class: "sec" }, h("h3", {}, "עריכה"),
       linkField("edited_url", "קישור לתיקייה הערוכה", w.edited_url), videoList(w.videos),
-      h("label", { class: "check wide" }, h("input", { type: "checkbox", name: "done", checked: !!w.edited_at }), "סיימתי לערוך את כל הסרטונים"))
+      h("label", { class: "check wide" }, h("input", { type: "checkbox", name: "done", checked: !!w.edited_at }), "סיימתי לערוך את כל הסרטונים")),
+    h("section", { class: "sec" }, h("h3", {}, "הערות וקישורים"), notesField(w.editor_notes, "הערות, גם גל רואה אותן"), linkList(w.links)),
+    h("section", { class: "sec" }, h("h3", {}, "חומרים"), h("p", { class: "wide sub" }, "שינוי כאן מתעדכן אצל כולם."),
+      linkField("creative_url", "תסריטים", w.creative_url), linkField("examples_url", "סרטונים לדוגמה", w.examples_url),
+      linkField("raw_url", "חומר גולמי", w.raw_url), linkField("raw_url_2", "חומר גולמי נוסף", w.raw_url_2))]
       : h("section", { class: "sec" }, h("h3", {}, "מה אני ממלא"),
         field("מיקום הצילומים", text("shoot_location", w.shoot_location, { maxlength: 300 }), "wide"),
         linkField("raw_url", "קישור לחומרים של הלקוח", w.raw_url), linkField("raw_url_2", "קישור נוסף, אם צריך", w.raw_url_2)),
@@ -1017,8 +1053,11 @@ function workPanel(w) {
       if (ed) {
         const url = readLink(f, "edited_url"), videos = readVideos(f, w.videos_total);
         if (f.done.checked && !url && !videos.length) throw show("כדי לסיים צריך קישור לתיקייה הערוכה או לסרטונים.");
-        if (url !== w.edited_url) part.edited_url = url;
-        if (JSON.stringify(videos) !== JSON.stringify(w.videos.map((v) => ({ title: v.title, style: v.style, url: v.url })))) part.videos = videos;
+        for (const k of ["creative_url", "examples_url", "raw_url", "raw_url_2", "edited_url"]) { const u = readLink(f, k); if (u !== w[k]) part[k] = u; }
+        const links = readLinks(f), note = f.editor_notes.value.trim();
+        if (!sameList(links, w.links, ["title", "url"])) part.links = links;
+        if (note !== w.editor_notes) part.editor_notes = note;
+        if (!sameList(videos, w.videos, ["title", "style", "url"])) part.videos = videos;
         if (f.done.checked !== !!w.edited_at) part.done = f.done.checked;
       } else {
         for (const k of ["raw_url", "raw_url_2"]) { const u = readLink(f, k); if (u !== w[k]) part[k] = u; }

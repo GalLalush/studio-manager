@@ -8,7 +8,7 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--page);color:var(--blue-ink);font:400 16px/1.5 Heebo,Arial,sans-serif}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 a{color:var(--blue)}
 :focus-visible{outline:3px solid #7ba2ff;outline-offset:2px}
@@ -234,6 +234,10 @@ button.item:hover{background:#f8faff}
 .ghost{margin-inline-start:auto;border-color:transparent;color:var(--blue)}
 .vids{display:grid;gap:8px}
 .vid{display:grid;grid-template-columns:1fr 112px 1.3fr auto;gap:6px;align-items:center}
+.vid.two{grid-template-columns:1fr 1.5fr auto}
+td.extra{white-space:normal;min-width:170px;max-width:260px}
+.extra p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere;font-size:15px}
+.extra .links{flex-wrap:wrap;margin-top:5px}
 .log{list-style:none;margin:0;padding:0;max-height:55vh;overflow:auto}
 .log li{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .colors{display:flex;gap:7px;flex-wrap:wrap}
@@ -314,6 +318,9 @@ form.narrow{margin-top:10px}
   .months{flex-wrap:wrap}
   .tools.tight select{flex:1 1 40%;min-width:0}
   .vid{grid-template-columns:1fr 104px auto;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .vid.two{grid-template-columns:1fr auto}
+  .vid .l-url{grid-column:1/-1;grid-row:2}
+  td.extra{max-width:none}
   .vid .v-url{grid-column:1/-1;grid-row:2}
   .who-edits{width:100%}
   .sec{grid-template-columns:1fr}
