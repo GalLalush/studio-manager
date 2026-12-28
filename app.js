@@ -295,6 +295,20 @@ function stopLive() {
 }
 document.addEventListener("visibilitychange", refresh);
 
+// עלתה גרסה חדשה של האתר: דף שנשאר פתוח מציע לרענן
+const VERSION = document.querySelector('script[src^="app.js"]').getAttribute("src");
+async function checkVersion() {
+  if (document.hidden || document.querySelector(".newver")) return;
+  try {
+    const html = await (await fetch(location.pathname, { cache: "no-store" })).text();
+    const live = html.match(/app\.js\?v=\d+/);
+    if (live && live[0] !== VERSION) document.body.prepend(h("div", { class: "newver", role: "status" }, "יש גרסה חדשה של המערכת.",
+      h("button", { type: "button", class: "btn small", onclick: () => location.reload() }, "רענון")));
+  } catch { /* אין רשת, ננסה שוב */ }
+}
+setInterval(checkVersion, 300000);
+document.addEventListener("visibilitychange", checkVersion);
+
 const by = (list, id) => list.find((x) => x.id === id);
 const clientOf = (p) => by(S.clients, p.client_id) || { name: "", occupation: "", phone: "" };
 const nameOf = (id) => by(S.staff, id)?.name || "";
@@ -997,7 +1011,8 @@ function workView(box, kind, all, color, open) {
   const stat = (t, v, cls) => h("div", { class: "stat " + (cls || "") }, h("span", {}, t), h("b", {}, v));
   const video = (p) => h("span", { class: "styles still" }, h("b", {}, p.videos_total), chips(p).flat().filter((x) => x && !x.classList.contains("miss")));
   const pay = (p) => td("תשלום", "g " + (p.pay_on ? "good" : ""), p.pay == null ? none("עוד לא נקבע") : h("b", { class: "date" }, money(p.pay)), h("small", {}, p.pay_on ? "שולם " + fmt(p.pay_on) : p.pay == null ? "" : "עוד לא שולם"));
-  const who = (p) => h("td", { class: "who stripe" }, h("button", { type: "button", onclick: () => open(p) }, h("b", {}, p.client_name), h("span", {}, p.occupation)));
+  const who = (p) => h("td", { class: "who stripe" }, h("button", { type: "button", onclick: () => open(p) }, h("b", {}, p.client_name), h("span", {}, p.occupation)),
+    h("button", { type: "button", class: "btn small edit", onclick: () => open(p) }, ed ? "עריכה והוספת קישורים" : "עריכה והעלאת קישור"));
   const raw2 = (p) => linkOr(p.raw_url_2, "נוסף");
   const state = (p) => {
     if (workDone(p, kind)) return h("span", { class: "tag ok" }, ed ? "הסתיים" : "החומרים עלו");

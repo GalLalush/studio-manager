@@ -158,6 +158,9 @@ td.wrap{white-space:normal;min-width:140px}
 .tag.no{background:var(--no-wash);color:var(--no)}
 .tag.go{background:var(--blue-wash);color:var(--blue-deep)}
 
+.who .edit{display:inline-block;width:auto;border:1px solid var(--line);background:#fff;padding:3px 11px;margin-top:7px;min-height:34px;color:var(--blue);white-space:nowrap}
+.newver{background:#f0b429;color:#141c33;font-weight:500;display:flex;gap:14px;align-items:center;justify-content:center;padding:8px 16px}
+
 /* סוגי סרטונים: מהבסיסי הבהיר לפרימיום הכהה */
 .chip{display:inline-block;border-radius:7px;padding:2px 9px;font-size:14px;font-weight:500;white-space:nowrap}
 .s-basic{background:#e3e8f1;color:#3a4661}.s-classic{background:#bcd6fb;color:#123a80}.s-advanced{background:#3f63cf;color:#fff}.s-premium{background:#241a5e;color:#ffe08a}
