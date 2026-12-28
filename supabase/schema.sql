@@ -33,6 +33,7 @@ create table public.suppliers (
   name           text not null unique check (length(btrim(name)) between 1 and 80),
   default_videos integer not null default 5 check (default_videos between 1 and 200),
   only_tens      boolean not null default false,
+  one_invoice    boolean not null default false,  -- חשבונית אחת לספק על כל הלקוחות שלו
   created_at     timestamptz not null default now()
 );
 

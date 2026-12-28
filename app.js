@@ -243,7 +243,7 @@ const S = {
   me: null, page: "clients", draw: () => {}, stamp: "",
   staff: [], suppliers: [], client_prices: [], editor_rates: [], photographer_rates: [], clients: [], projects: [], settings: [],
   month: null, allMonths: false, q: "", f: noFilter(),
-  person: { editor: null, photographer: null }, work: "open", pay: "due", year: false, ownShoots: false,
+  person: { editor: null, photographer: null }, unfolded: {}, work: "open", pay: "due", year: false, ownShoots: false,
 };
 
 // טוען הכול. מחזיר true אם משהו השתנה מאז הפעם הקודמת.
@@ -425,6 +425,18 @@ function monthNav(all) {
 const segments = (items, value, set) => h("div", { class: "seg", role: "group" }, items.map(([v, t]) =>
   h("button", { type: "button", "aria-pressed": String(v === value), onclick: () => set(v) }, t)));
 
+// ספק שמקבל חשבונית אחת על כל הלקוחות שלו: הלקוחות מרוכזים בקטגוריה נפתחת עם סכום כולל
+const oneInvoice = (p) => (by(S.suppliers, p.supplier_id)?.one_invoice ? p.supplier_id : "");
+const net = (list) => round(sum(list, (p) => p.price));
+const gross = (list) => round(sum(list, (p) => p.price * (1 + p.vat / 100)));
+const count = (k, one, many) => (k === 1 ? one : `${k} ${many}`);
+function fold(key, title, sub, total, body, force) {
+  const d = h("details", { class: "fold", open: force || S.unfolded[key] },
+    h("summary", {}, h("span", { class: "id" }, h("b", {}, title), h("small", {}, sub)), h("span", { class: "total" }, total)), body);
+  if (!force) d.addEventListener("toggle", () => { S.unfolded[key] = d.open; });
+  return d;
+}
+
 // שמירה מהירה מתוך הטבלה
 async function patch(id, row, done) {
   try {
@@ -466,27 +478,52 @@ function render() {
 /* ---------- לקוחות ---------- */
 
 function clientsPage(main) {
-  const count = h("span", { class: "count", "aria-live": "polite" }), box = h("div");
+  const tally = h("span", { class: "count", "aria-live": "polite" }), box = h("div");
   const pick = (k, label, opts) => select(label, S.f[k], [["", label], ...opts], (v) => { S.f[k] = v; S.draw(); });
   S.draw = () => {
     const byClient = Map.groupBy(S.projects, (p) => p.client_id);
     const f = S.f;
+    // לקוח שייך לספק של הפרויקט האחרון שלו
+    const latest = (c) => (byClient.get(c.id) || []).reduce((a, p) => (!a || p.month > a.month || (p.month === a.month && p.created_at > a.created_at) ? p : a), null);
+    const supplierGroup = (c) => { const p = latest(c); return p && oneInvoice(p) ? supplierOf(p.supplier_id) : ""; };
     const list = S.clients.map((c) => {
       const mine = (byClient.get(c.id) || []).filter((p) => (!f.editor || p.editor_id === f.editor) && (!f.stage || (!closed(p) && FILTERS[f.stage][1](p))));
       return { c, open: mine.filter((p) => !closed(p) || f.editor).sort((a, b) => (a.deadline || "9") < (b.deadline || "9") ? -1 : 1), hit: mine.length };
-    }).filter((x) => matches(S.q, x.c.name, x.c.phone, x.c.email, x.c.tax_id, x.c.occupation) && ((!f.editor && !f.stage) || x.hit))
+    }).filter((x) => matches(S.q, x.c.name, x.c.phone, x.c.email, x.c.tax_id, x.c.occupation, supplierGroup(x.c)) && ((!f.editor && !f.stage) || x.hit))
       .sort((a, b) => he(a.c.name, b.c.name));
-    count.textContent = list.length === S.clients.length ? `${list.length} לקוחות` : `${list.length} מתוך ${S.clients.length} לקוחות`;
+    tally.textContent = "";
     if (!list.length) {
       return box.replaceChildren(S.clients.length ? empty("אין לקוחות שמתאימים לחיפוש ולסינון.")
         : empty("עוד אין לקוחות. מוסיפים לקוח, ומתוכו פותחים פרויקט.", h("button", { class: "btn main", onclick: () => clientPanel(null) }, "הוספת הלקוח הראשון")));
     }
+    const groups = Map.groupBy(list, ({ c }) => { const p = latest(c); return p ? oneInvoice(p) : ""; });
+    // הלקוחות של ספק עם חשבונית אחת לא מופיעים כאן אחד אחד, אלא רק הספק עצמו. הפירוט במסך הפרויקטים.
+    const rows = [...(groups.get("") || []), ...S.suppliers.filter((s) => groups.has(s.id)).map((s) => ({ s, c: { name: s.name }, clients: groups.get(s.id).length }))]
+      .sort((a, b) => he(a.c.name, b.c.name));
+    tally.textContent = S.q || f.editor || f.stage ? `נמצאו ${rows.length}` : count(rows.length, "לקוח אחד", "לקוחות");
+    box.replaceChildren(clientTable(rows));
+  };
+  const openSupplier = (s) => {
+    const q = S.q;
+    go("projects");
+    Object.assign(S, { q: matches(q, s.name) ? "" : q, allMonths: false });
+    S.f.supplier = s.id;
+    render();
+  };
+  const clientTable = (list) => {
+    const f = S.f;
     let letter = "";
-    box.replaceChildren(h("div", { class: "sheet" }, h("table", {},
+    return h("div", { class: "sheet" }, h("table", {},
       h("thead", {}, h("tr", {}, ["לקוח", "הצטרף", "טלפון", "מייל", "ח.פ / ת.ז", f.editor || f.stage ? "פרויקטים מתאימים" : "פרויקטים פתוחים", ""].map((t, i) => h("th", { class: i ? "" : "who" }, t)))),
-      h("tbody", {}, list.map(({ c, open }) => {
+      h("tbody", {}, list.map(({ c, open, s, clients }) => {
         const first = c.name.trim()[0].toUpperCase();
         const head = first !== letter && h("tr", { class: "letter" }, h("td", { colspan: 7 }, letter = first));
+        if (s) {
+          const all = S.projects.filter((p) => p.supplier_id === s.id), due = all.filter((p) => !p.paid), live = all.filter((p) => !closed(p)).length;
+          return [head, h("tr", { class: "group" }, h("td", { class: "who" }, h("button", { type: "button", onclick: () => openSupplier(s) }, h("b", {}, s.name), h("span", {}, count(clients, "לקוח אחד", "לקוחות") + ", חשבונית אחת"))),
+            h("td", { class: "full", colspan: 5 }, count(live, "פרויקט פתוח אחד", "פרויקטים פתוחים") + " · נשאר לתשלום ", h("b", {}, money(gross(due))), " כולל מע״מ"),
+            td("", "full end", h("button", { type: "button", class: "btn small", onclick: () => openSupplier(s) }, "לכל הלקוחות והפרויקטים")))];
+        }
         return [head, h("tr", {},
           h("td", { class: "who" }, h("button", { type: "button", onclick: () => clientPanel(c) }, h("b", {}, c.name), h("span", {}, c.occupation))),
           td("הצטרף", "", date(c.joined_on)),
@@ -499,12 +536,12 @@ function clientsPage(main) {
               h("b", {}, stageOf(p)), h("span", {}, [monthName(p.month), e?.name, p.deadline && !p.edited_at && "דדליין " + fmt(p.deadline)].filter(Boolean).join(" · ")));
           })) : none()),
           td("", "full end", h("button", { type: "button", class: "btn small", onclick: () => projectPanel(null, c.id) }, "פתיחת פרויקט")))];
-      })))));
+      }))));
   };
   main.append(h("div", { class: "tools" }, searchBox("חיפוש לפי שם, טלפון, מייל או ח.פ"),
     pick("editor", "כל העורכים", editors().map((e) => [e.id, e.name])),
     pick("stage", "כל השלבים", Object.entries(FILTERS).map(([k, [t]]) => [k, t])),
-    count, h("button", { class: "btn main", onclick: () => clientPanel(null) }, "לקוח חדש")), box);
+    tally, h("button", { class: "btn main", onclick: () => clientPanel(null) }, "לקוח חדש")), box);
   S.draw();
 }
 
@@ -599,7 +636,10 @@ function projectsPage(main) {
     if (!full.length) return box.replaceChildren(empty(base.length || S.q || Object.values(f).some(Boolean) ? "אין פרויקטים שמתאימים לסינון." : "אין פרויקטים פתוחים בחודש הזה.",
       h("button", { class: "btn main", onclick: () => projectPanel(null) }, "פרויקט חדש")));
     box.replaceChildren(...full.map(([t, l]) => h("section", { class: "part" },
-      h("h2", {}, t, h("small", {}, l.length === 1 ? "פרויקט אחד" : `${l.length} פרויקטים`)), projectTable(l.sort(order)))));
+      h("h2", {}, t, h("small", {}, l.length === 1 ? "פרויקט אחד" : `${l.length} פרויקטים`)),
+      S.suppliers.map((s) => [s, l.filter((p) => oneInvoice(p) === s.id)]).filter(([, x]) => x.length).map(([s, x]) =>
+        fold("projects" + s.id + t, s.name, count(x.length, "פרויקט אחד", "פרויקטים"), [h("b", {}, money(gross(x))), h("small", {}, `${money(net(x))} לפני מע״מ`)], projectTable(x.sort(order)), !!(S.q || Object.values(f).some(Boolean)))),
+      l.some((p) => !oneInvoice(p)) && projectTable(l.filter((p) => !oneInvoice(p)).sort(order)))));
   };
   main.append(h("div", { class: "tools" }, monthNav(true), searchBox("חיפוש לקוח"), h("button", { class: "btn main", onclick: () => projectPanel(null) }, "פרויקט חדש")),
     h("div", { class: "tools tight" },
@@ -1002,14 +1042,19 @@ function paymentsPage(main) {
     seg.replaceChildren(segments(statuses, S.pay, (v) => { S.pay = v; S.draw(); }));
     const f = S.f.supplier;
     const rows = S.projects.filter((p) => (p.month === S.month || (p.month < S.month && !p.paid)) && (!f || p.supplier_id === f) && matches(S.q, clientOf(p).name, clientOf(p).phone));
-    const groups = [...Map.groupBy(rows, (p) => p.client_id)].map(([id, list]) => ({ c: by(S.clients, id), list: list.sort((a, b) => (a.month < b.month ? -1 : 1)), due: list.filter((p) => !p.paid) }))
-      .filter((g) => g.c && (S.pay === "all" || (S.pay === "due" ? g.due.length : !g.due.length))).sort((a, b) => he(a.c.name, b.c.name));
+    const wanted = (g) => S.pay === "all" || (S.pay === "due" ? g.due.length : !g.due.length);
+    const shared = [...Map.groupBy(rows.filter(oneInvoice), (p) => p.month + p.supplier_id).values()]
+      .map((l) => ({ s: by(S.suppliers, l[0].supplier_id), month: l[0].month, list: l.sort((a, b) => he(clientOf(a).name, clientOf(b).name)), due: l.filter((p) => !p.paid) }))
+      .filter(wanted).sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : he(a.s.name, b.s.name)));
+    const groups = [...Map.groupBy(rows.filter((p) => !oneInvoice(p)), (p) => p.client_id)].map(([id, list]) => ({ c: by(S.clients, id), list: list.sort((a, b) => (a.month < b.month ? -1 : 1)), due: list.filter((p) => !p.paid) }))
+      .filter((g) => g.c && wanted(g)).sort((a, b) => he(a.c.name, b.c.name));
     const due = rows.filter((p) => !p.paid), got = rows.filter((p) => p.paid);
     const stat = (t, v, cls, sub) => h("div", { class: "stat " + (cls || "") }, h("span", {}, t), h("b", {}, v), sub && h("small", {}, sub));
     box.replaceChildren(h("div", { class: "stats" },
       stat("נשאר לגבות, כולל מע״מ", money(sum(due, withVat)), "", `${money(sum(due, (p) => p.price))} לפני מע״מ`),
       stat("נגבה, כולל מע״מ", money(sum(got, withVat)), "", `על פרויקטים של ${monthName(S.month)}`)),
-      groups.length ? h("div", { class: "bills" }, groups.map(bill)) : empty(S.pay === "due" ? "אף אחד לא חייב כרגע." : "אין כאן לקוחות בחודש הזה."));
+      ...shared.map(supplierBill),
+      groups.length ? h("div", { class: "bills" }, groups.map(bill)) : shared.length ? "" : empty(S.pay === "due" ? "אף אחד לא חייב כרגע." : "אין כאן לקוחות בחודש הזה."));
   };
   main.append(h("div", { class: "tools" }, nav, seg, searchBox("חיפוש לקוח"),
     select("כל הספקים", S.f.supplier, [["", "כל הספקים"], ...S.suppliers.map((s) => [s.id, s.name])], (v) => { S.f.supplier = v; S.draw(); })), box);
@@ -1038,24 +1083,67 @@ function bill({ c, list, due }) {
         h("button", { type: "button", class: "open", onclick: () => historyDialog(p) }, "תיעוד")))),
     due.length > 0 && h("footer", {}, h("button", { type: "button", class: "btn main", onclick: () => billDialog(c, due) }, "הודעת תשלום ללקוח")));
 }
+// חשבונית אחת לספק על כל הלקוחות שלו באותו חודש
+function supplierBill({ s, month, list, due }) {
+  const invoices = [...new Set(list.map((p) => p.invoice_url).filter(Boolean))];
+  const unready = list.filter((p) => classified(p) < p.videos_total).length;
+  const total = due.length ? due : list;
+  return fold("bill" + s.id + month, `${s.name}, ${monthName(month)}`,
+    [count(new Set(list.map((p) => p.client_id)).size, "לקוח אחד", "לקוחות"), count(sum(list, (p) => p.videos_total), "סרטון אחד", "סרטונים"), "חשבונית אחת", due.length && due.length < list.length && `שולמו ${list.length - due.length} מתוך ${list.length}`].filter(Boolean).join(" · "),
+    [h("b", {}, money(gross(total))), h("small", {}, due.length ? `${money(net(total))} לפני מע״מ` : "שולם")],
+    [h("div", { class: "sheet" }, h("table", {}, h("thead", {}, h("tr", {}, ["לקוח", "סרטונים", "שלב", "קישורים", "לפני מע״מ", "מצב"].map((t, i) => h("th", { class: i ? "" : "who" }, t)))),
+      h("tbody", {}, list.map((p) => h("tr", {}, h("td", { class: "who" }, h("button", { type: "button", onclick: () => projectPanel(p) }, h("b", {}, clientOf(p).name), h("span", {}, clientOf(p).occupation))),
+        td("סרטונים", "", h("span", { class: "styles still" }, h("b", {}, p.videos_total), chips(p))), td("שלב", "", stageOf(p)),
+        td("קישורים", "", h("div", { class: "links" }, p.edited_url && link(p.edited_url, "סרטונים"), h("button", { type: "button", class: "open", onclick: () => historyDialog(p) }, "תיעוד"))),
+        td("לפני מע״מ", "date", money(p.price)),
+        td("מצב", p.paid ? "good" : "bad", h("button", { type: "button", class: "st " + (p.paid ? "ok" : "no"), onclick: () => togglePaid(p) }, p.paid ? "שולם" : "לא שולם"))))),
+      h("tfoot", {}, h("tr", {}, h("td", { class: "who" }, "סה״כ"), h("td", { class: "full", colspan: 5 }, `${money(net(list))} לפני מע״מ · מע״מ ${money(round(gross(list) - net(list)))} · `, h("b", {}, money(gross(list)))))))),
+      unready > 0 && h("p", { class: "warn" }, `ב-${count(unready, "פרויקט אחד", "פרויקטים")} חסרים סוגי סרטונים, ולכן הסכום עוד לא סופי.`),
+      h("div", { class: "row" }, due.length > 0 && [
+        h("button", { type: "button", class: "btn main", onclick: () => billDialog(s, due, true) }, "הודעת תשלום אחת"),
+        h("button", { type: "button", class: "btn", onclick: async () => {
+          if (!await ask(`לסמן את כל ${s.name} כשולם?`, `${count(due.length, "פרויקט אחד", "פרויקטים")} של ${monthName(month)}, בסך ${money(gross(due))} כולל מע״מ, יסומנו כשולמו היום.`, "סימון הכול כשולם")) return;
+          groupPatch(due, { paid: true }, "הכול סומן כשולם");
+        } }, "סימון הכול כשולם")],
+        h("button", { type: "button", class: "btn", onclick: () => invoiceDialog(s, month, list, invoices[0]) }, "קישור לחשבונית"),
+        invoices.map((u) => link(u, "פתיחת החשבונית")))]);
+}
+async function groupPatch(list, row, done) {
+  try {
+    const got = must(await sb.from("projects").update(row).in("id", list.map((p) => p.id)).select("id"));
+    toast(got.length === list.length ? done : "חלק מהפרויקטים לא עודכנו. כדאי לבדוק אותם.");
+  } catch (e) { console.error(e); toast(say(e)); }
+  await sync().catch((e) => { console.error(e); toast(say(e)); });
+}
+function invoiceDialog(s, month, list, url) {
+  const d = dialog("pop", h("form", { novalidate: true, onsubmit: submit(async (f) => {
+    const u = readLink(f, "invoice");
+    d.close();
+    await groupPatch(list, { invoice_url: u }, "החשבונית נשמרה בכל הפרויקטים");
+  }) }, h("h2", {}, `חשבונית: ${s.name}, ${monthName(month)}`),
+    field("קישור לחשבונית מס, לכל הלקוחות ביחד", text("invoice", url, { dir: "ltr", inputmode: "url", placeholder: "https://" })),
+    h("p", { class: "err", role: "alert" }),
+    h("div", { class: "row" }, h("button", { type: "submit", class: "btn main" }, "שמירה"), h("button", { type: "button", class: "btn", onclick: () => d.close() }, "ביטול"))));
+}
 const waNumber = (phone) => {
   const d = phone.replace(/\D/g, "").replace(/^00/, "");
   return d.startsWith("0") ? "972" + d.slice(1) : d;
 };
-function billDialog(c, due) {
+// c הוא לקוח, או ספק שמקבל הודעה אחת על כל הלקוחות שלו
+function billDialog(c, due, supplier) {
   const picked = new Set(due.map((p) => p.id));
   const url = text("payment", due.find((p) => p.payment_url)?.payment_url, { dir: "ltr", inputmode: "url", placeholder: "https://", oninput: () => write() });
   const msg = h("textarea", { rows: 11, "aria-label": "ההודעה ללקוח" });
   const chosen = () => due.filter((p) => picked.has(p.id));
   const write = () => {
     const l = chosen();
-    const net = round(sum(l, (p) => p.price)), all = round(sum(l, withVat));
+    const before = net(l), all = gross(l);
     let u = null;
     try { u = cleanUrl(url.value); } catch { /* עוד באמצע הקלדה */ }
-    msg.value = [`היי ${c.name}, זה הסיכום לתשלום:`, "",
-      ...l.flatMap((p) => [`${monthName(p.month)}, ${p.videos_total} סרטונים${classified(p) ? ` (${stylesText(p)})` : ""}: ${money(p.price)}`,
+    msg.value = [`היי ${c.name}, זה הסיכום לתשלום${supplier ? " על " + monthName(due[0].month) : ""}:`, "",
+      ...l.flatMap((p) => [`${supplier ? clientOf(p).name : monthName(p.month)}, ${p.videos_total} סרטונים${classified(p) ? ` (${stylesText(p)})` : ""}: ${money(p.price)}`,
         ...(p.edited_url ? ["לצפייה: " + p.edited_url] : p.videos.map((v, i) => `${v.title || "סרטון " + (i + 1)}: ${v.url}`)), ""]),
-      `סה״כ לפני מע״מ: ${money(net)}`, `מע״מ: ${money(round(all - net))}`, `לתשלום: ${money(all)}`, ...(u ? ["", "קישור לתשלום: " + u] : [])].join("\n");
+      `סה״כ לפני מע״מ: ${money(before)}`, `מע״מ: ${money(round(all - before))}`, `לתשלום: ${money(all)}`, ...(u ? ["", "קישור לתשלום: " + u] : [])].join("\n");
   };
   const keep = async () => {
     const u = readLink({ payment: url }, "payment");
@@ -1064,11 +1152,11 @@ function billDialog(c, due) {
   };
   const run = (fn) => async () => { try { await fn(); await keep(); } catch (e) { toast(e.show || say(e)); } };
   const d = dialog("pop big", h("form", { onsubmit: (e) => e.preventDefault() }, h("h2", {}, "הודעת תשלום: " + c.name),
-    due.length > 1 && h("div", {}, due.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: true, onchange: (e) => { picked[e.target.checked ? "add" : "delete"](p.id); write(); } }), `${monthName(p.month)}, ${money(withVat(p))} כולל מע״מ`))),
+    due.length > 1 && h("div", {}, due.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: true, onchange: (e) => { picked[e.target.checked ? "add" : "delete"](p.id); write(); } }), `${supplier ? clientOf(p).name : monthName(p.month)}, ${money(withVat(p))} כולל מע״מ`))),
     field("קישור לתשלום", url), field("ההודעה, אפשר לערוך", msg),
     h("div", { class: "row" },
       h("button", { type: "button", class: "btn main", onclick: run(async () => { await navigator.clipboard.writeText(msg.value).then(() => toast("ההודעה הועתקה"), () => { msg.select(); toast("אפשר להעתיק את הטקסט המסומן"); }); }) }, "העתקת ההודעה"),
-      c.phone && h("button", { type: "button", class: "btn", onclick: run(async () => { window.open(`https://wa.me/${waNumber(c.phone)}?text=${encodeURIComponent(msg.value)}`, "_blank", "noopener"); }) }, "פתיחה בוואטסאפ"),
+      (c.phone || supplier) && h("button", { type: "button", class: "btn", onclick: run(async () => { window.open(`https://wa.me/${supplier ? "" : waNumber(c.phone)}?text=${encodeURIComponent(msg.value)}`, "_blank", "noopener"); }) }, "פתיחה בוואטסאפ"),
       h("button", { type: "button", class: "btn", onclick: () => d.close() }, "סגירה"))));
   write();
 }
@@ -1180,7 +1268,7 @@ function settingsPage(main) {
       h("div", { class: "headrow" }, h("div", {}, h("h2", {}, "ספקים"), h("p", { class: "sub" }, "רק אתה רואה את הספקים.")),
         h("button", { class: "btn", onclick: () => supplierDialog(null) }, "ספק חדש")),
       h("div", { class: "list" }, S.suppliers.map((s) => h("div", { class: "item" }, h("div", { class: "id" }, h("b", {}, s.name),
-        h("span", {}, `ברירת מחדל ${s.default_videos} סרטונים${s.only_tens ? " · רק חבילות של 10" : ""}`)), h("button", { class: "btn small", onclick: () => supplierDialog(s) }, "עריכה")))),
+        h("span", {}, `ברירת מחדל ${s.default_videos} סרטונים${s.only_tens ? " · רק חבילות של 10" : ""}${s.one_invoice ? " · חשבונית אחת לכל הלקוחות" : ""}`)), h("button", { class: "btn small", onclick: () => supplierDialog(s) }, "עריכה")))),
       h("form", { class: "narrow", onsubmit: submit(save), novalidate: true },
         h("div", {}, h("h2", {}, "מחיר לסרטון ללקוח, לפני מע״מ"), h("p", { class: "sub" }, "מ-10 סרטונים ומעלה לפי חבילה של 10, ופחות מזה לפי חבילה של 5. תא ריק אצל ספק מקבל את המחיר הרגיל.")),
         grid("חבילה", priceRows.map((r) => [h("span", {}, h("b", {}, r.s.name), ` ${r.pack} סרטונים`), r.cells])),
@@ -1229,9 +1317,9 @@ function staffDialog(s) {
 }
 function supplierDialog(s) {
   const isNew = !s;
-  s = s || { name: "", default_videos: 5, only_tens: false };
+  s = s || { name: "", default_videos: 5, only_tens: false, one_invoice: false };
   const d = dialog("pop", h("form", { novalidate: true, onsubmit: submit(async (f) => {
-    const row = { name: f.name.value.trim(), default_videos: Math.trunc(Number(f.videos.value)), only_tens: f.tens.checked };
+    const row = { name: f.name.value.trim(), default_videos: Math.trunc(Number(f.videos.value)), only_tens: f.tens.checked, one_invoice: f.one.checked };
     if (!row.name) throw show("חסר שם הספק.");
     if (!(row.default_videos >= 1 && row.default_videos <= 200)) throw show("כמות הסרטונים צריכה להיות בין 1 ל-200.");
     await saveRow("suppliers", s.id, row);
@@ -1239,6 +1327,7 @@ function supplierDialog(s) {
   }) }, h("h2", {}, isNew ? "ספק חדש" : s.name), field("שם", text("name", s.name, { maxlength: 80 })),
     field("כמות סרטונים כברירת מחדל", h("input", { type: "number", name: "videos", min: 1, max: 200, value: s.default_videos })),
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "tens", checked: s.only_tens }), "רק חבילות של 10"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "one", checked: s.one_invoice }), "חשבונית אחת לכל הלקוחות שלו"),
     h("p", { class: "err", role: "alert" }),
     h("div", { class: "row" }, h("button", { type: "submit", class: "btn main" }, "שמירה"), h("button", { type: "button", class: "btn", onclick: () => d.close() }, "ביטול"),
       !isNew && h("button", { type: "button", class: "btn danger", onclick: async () => {
