@@ -115,12 +115,20 @@ create table public.projects (
   photographer_pay        numeric(10,2) check (photographer_pay >= 0),
   photographer_pay_manual boolean not null default false,
   photographer_paid_on    date,
+  -- חלוקה לעורכים נוספים. split הוא מה שהמנהל קובע: [{editor_id, n_basic.., which, pay, pay_manual, paid_on}].
+  -- split_work הוא מה שכל עורך נוסף ממלא: {editor_id: {edited_url, edited_at, videos, links, notes}}.
+  -- לעורך הראשי (editor_id) נשאר תמיד כל מה שלא חולק, ולכן אין כפילויות.
+  split           jsonb not null default '[]',
+  split_work      jsonb not null default '{}',
+  editor_which    text not null default '' check (length(editor_which) <= 500),
   notes           text not null default '' check (length(notes) <= 5000),
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),
   constraint styles_within_total check (n_basic + n_classic + n_advanced + n_premium <= videos_total),
   constraint videos_is_list check (jsonb_typeof(videos) = 'array'),
-  constraint links_is_list check (jsonb_typeof(links) = 'array' and jsonb_array_length(links) <= 50)
+  constraint links_is_list check (jsonb_typeof(links) = 'array' and jsonb_array_length(links) <= 50),
+  constraint split_is_list check (jsonb_typeof(split) = 'array' and jsonb_array_length(split) <= 10),
+  constraint split_work_is_object check (jsonb_typeof(split_work) = 'object')
 );
 create index projects_client on public.projects (client_id);
 create index projects_editor on public.projects (editor_id);
@@ -175,20 +183,67 @@ language sql stable security definer set search_path = '' as $$
   where pack = total and total = case style when 'basic' then b when 'classic' then c when 'advanced' then a else p end
 $$;
 
+-- כמה סרטונים מסוג מסוים נמצאים אצל העורכים הנוספים
+create function private.split_n(split jsonb, st text) returns integer
+language sql immutable set search_path = '' as $$
+  select coalesce(sum((x ->> ('n_' || st))::integer), 0)::integer from jsonb_array_elements(split) x
+$$;
+
 create function private.project_before() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare
   ins boolean := tg_op = 'INSERT';
   force boolean := coalesce(current_setting('studio.reprice', true), '') = 'on';
   kinds boolean;
+  part jsonb; was jsonb; parts jsonb := '[]'; seen uuid[] := '{}'; ed uuid; c integer[]; same boolean; pay numeric;
+  rb integer; rc integer; ra integer; rp integer;  -- מה שנשאר לעורך הראשי
+  moved boolean;
 begin
   new.updated_at := now();
+  for part in select * from jsonb_array_elements(new.split) loop
+    ed := (part ->> 'editor_id')::uuid;
+    c := array[coalesce((part ->> 'n_basic')::integer, 0), coalesce((part ->> 'n_classic')::integer, 0),
+               coalesce((part ->> 'n_advanced')::integer, 0), coalesce((part ->> 'n_premium')::integer, 0)];
+    if ed is null or 0 > any (c) or c[1] + c[2] + c[3] + c[4] = 0 then raise exception 'split_empty' using errcode = 'P0001'; end if;
+    if ed = any (seen) or ed is not distinct from new.editor_id then raise exception 'split_same' using errcode = 'P0001'; end if;
+    seen := seen || ed;
+    was := null;
+    if not ins then select x into was from jsonb_array_elements(old.split) x where x ->> 'editor_id' = ed::text; end if;
+    same := was is not null and c = array[(was ->> 'n_basic')::integer, (was ->> 'n_classic')::integer, (was ->> 'n_advanced')::integer, (was ->> 'n_premium')::integer];
+    if not same then
+      if not exists (select 1 from public.staff where id = ed and kind = 'editor') then raise exception 'not_editor' using errcode = 'P0001'; end if;
+      if c[3] + c[4] > 0 and not (select advanced from public.staff where id = ed) then raise exception 'editor_not_advanced' using errcode = 'P0001'; end if;
+    end if;
+    if coalesce((part ->> 'pay_manual')::boolean, false) then
+      pay := (part ->> 'pay')::numeric(10,2);
+      if pay is null or pay < 0 then raise exception 'split_pay' using errcode = 'P0001'; end if;
+    elsif same and not (was ->> 'pay_manual')::boolean and (not force or part ->> 'paid_on' is not null) then
+      pay := (was ->> 'pay')::numeric;
+    else
+      pay := private.editor_sum(c[1], c[2], c[3], c[4]);
+    end if;
+    parts := parts || jsonb_build_object('editor_id', ed, 'n_basic', c[1], 'n_classic', c[2], 'n_advanced', c[3], 'n_premium', c[4],
+      'which', left(coalesce(part ->> 'which', ''), 500), 'pay', pay, 'pay_manual', coalesce((part ->> 'pay_manual')::boolean, false),
+      'paid_on', (part ->> 'paid_on')::date);
+  end loop;
+  new.split := parts;
+  rb := new.n_basic - private.split_n(parts, 'basic');
+  rc := new.n_classic - private.split_n(parts, 'classic');
+  ra := new.n_advanced - private.split_n(parts, 'advanced');
+  rp := new.n_premium - private.split_n(parts, 'premium');
+  if least(rb, rc, ra, rp) < 0 and parts <> '[]' then raise exception 'split_too_big' using errcode = 'P0001'; end if;
+  if parts <> '[]' and rb + rc + ra + rp + new.videos_total - new.n_basic - new.n_classic - new.n_advanced - new.n_premium < 1 then
+    raise exception 'split_all' using errcode = 'P0001';
+  end if;
+  moved := ins or (rb, rc, ra, rp) is distinct from (old.n_basic - private.split_n(old.split, 'basic'), old.n_classic - private.split_n(old.split, 'classic'),
+    old.n_advanced - private.split_n(old.split, 'advanced'), old.n_premium - private.split_n(old.split, 'premium'));
+
   if new.editor_id is not null and (ins or new.editor_id is distinct from old.editor_id
-      or new.n_advanced <> old.n_advanced or new.n_premium <> old.n_premium) then
+      or moved) then
     if not exists (select 1 from public.staff where id = new.editor_id and kind = 'editor') then
       raise exception 'not_editor' using errcode = 'P0001';
     end if;
-    if new.n_advanced + new.n_premium > 0
+    if ra + rp > 0
        and not (select advanced from public.staff where id = new.editor_id) then
       raise exception 'editor_not_advanced' using errcode = 'P0001';
     end if;
@@ -222,8 +277,8 @@ begin
       + new.n_advanced * private.client_price(new.supplier_id, new.videos_total, 'advanced')
       + new.n_premium * private.client_price(new.supplier_id, new.videos_total, 'premium');
   end if;
-  if not new.editor_pay_manual and (kinds or old.editor_pay_manual) then
-    new.editor_pay := private.editor_sum(new.n_basic, new.n_classic, new.n_advanced, new.n_premium);
+  if not new.editor_pay_manual and (kinds or moved or old.editor_pay_manual) then
+    new.editor_pay := private.editor_sum(rb, rc, ra, rp);
   end if;
   if not new.photographer_pay_manual and (kinds or old.photographer_pay_manual) then
     new.photographer_pay := private.photographer_sum(new.videos_total, new.n_basic, new.n_classic, new.n_advanced, new.n_premium);
@@ -271,19 +326,35 @@ create policy studio_listen on realtime.messages for select to authenticated
 
 create function public.my_work() returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
-declare me public.staff; rows jsonb;
+declare me public.staff; rows jsonb; more jsonb;
 begin
   select * into me from public.staff where user_id = auth.uid() and active;
   if not found then return null; end if;
   if me.kind = 'editor' then
     select jsonb_agg(jsonb_build_object(
       'id', p.id, 'month', p.month, 'client_name', c.name, 'occupation', c.occupation,
-      'videos_total', p.videos_total, 'n_basic', p.n_basic, 'n_classic', p.n_classic,
-      'n_advanced', p.n_advanced, 'n_premium', p.n_premium, 'deadline', p.deadline,
+      'videos_total', p.videos_total - private.split_n(p.split, 'basic') - private.split_n(p.split, 'classic') - private.split_n(p.split, 'advanced') - private.split_n(p.split, 'premium'),
+      'n_basic', p.n_basic - private.split_n(p.split, 'basic'), 'n_classic', p.n_classic - private.split_n(p.split, 'classic'),
+      'n_advanced', p.n_advanced - private.split_n(p.split, 'advanced'), 'n_premium', p.n_premium - private.split_n(p.split, 'premium'),
+      'which', p.editor_which, 'deadline', p.deadline,
       'creative_url', p.creative_url, 'examples_url', p.examples_url, 'raw_url', p.raw_url,
       'raw_url_2', p.raw_url_2, 'edited_url', p.edited_url, 'edited_at', p.edited_at,
       'videos', p.videos, 'links', p.links, 'editor_notes', p.editor_notes, 'pay', p.editor_pay, 'pay_on', p.editor_paid_on)) into rows
     from public.projects p join public.clients c on c.id = p.client_id where p.editor_id = me.id;
+    -- החלק של מי שהוא עורך נוסף בפרויקט: רק הסרטונים, הקישורים והתשלום שלו
+    select jsonb_agg(jsonb_build_object(
+      'id', p.id, 'month', p.month, 'client_name', c.name, 'occupation', c.occupation,
+      'videos_total', (s ->> 'n_basic')::integer + (s ->> 'n_classic')::integer + (s ->> 'n_advanced')::integer + (s ->> 'n_premium')::integer,
+      'n_basic', s -> 'n_basic', 'n_classic', s -> 'n_classic', 'n_advanced', s -> 'n_advanced', 'n_premium', s -> 'n_premium',
+      'which', s -> 'which', 'deadline', p.deadline,
+      'creative_url', p.creative_url, 'examples_url', p.examples_url, 'raw_url', p.raw_url, 'raw_url_2', p.raw_url_2,
+      'edited_url', w -> 'edited_url', 'edited_at', w -> 'edited_at', 'videos', coalesce(w -> 'videos', '[]'),
+      'links', coalesce(w -> 'links', '[]'), 'editor_notes', coalesce(w ->> 'notes', ''), 'pay', s -> 'pay', 'pay_on', s -> 'paid_on')) into more
+    from public.projects p join public.clients c on c.id = p.client_id
+      cross join lateral jsonb_array_elements(p.split) s
+      cross join lateral (select p.split_work -> me.id::text) x(w)
+    where s ->> 'editor_id' = me.id::text;
+    rows := coalesce(rows, '[]') || coalesce(more, '[]');
   else
     select jsonb_agg(jsonb_build_object(
       'id', p.id, 'month', p.month, 'client_name', c.name, 'phone', c.phone, 'occupation', c.occupation,
@@ -301,7 +372,7 @@ end $$;
 -- עורך: כל הקישורים, הערות, רשימת סרטונים וסיום. צלם: חומרים ומיקום. כל שדה אחר נדחה.
 create function public.my_update(project uuid, patch jsonb) returns void
 language plpgsql security definer set search_path = '' as $$
-declare me public.staff; allowed text[]; v jsonb; list jsonb := '[]'; more jsonb := '[]';
+declare me public.staff; allowed text[]; v jsonb; list jsonb := '[]'; more jsonb := '[]'; mine jsonb := '{}';
 begin
   select * into me from public.staff where user_id = auth.uid() and active;
   if not found then raise exception 'forbidden' using errcode = '42501'; end if;
@@ -337,6 +408,24 @@ begin
       edited_at  = case when not patch ? 'done' then p.edited_at
                         when (patch ->> 'done')::boolean then coalesce(p.edited_at, now()) end
     where p.id = project and p.editor_id = me.id;
+    if not found then
+      -- עורך נוסף: החומרים משותפים לכולם, וכל השאר נשמר רק בחלק שלו
+      if jsonb_array_length(list) > 200 or jsonb_array_length(more) > 50 then raise exception 'too_many_videos' using errcode = 'P0001'; end if;
+      if patch ? 'edited_url' then mine := mine || jsonb_build_object('edited_url', (patch ->> 'edited_url')::public.link); end if;
+      if patch ? 'videos' then mine := mine || jsonb_build_object('videos', list); end if;
+      if patch ? 'links' then mine := mine || jsonb_build_object('links', more); end if;
+      if patch ? 'editor_notes' then mine := mine || jsonb_build_object('notes', left(coalesce(patch ->> 'editor_notes', ''), 5000)); end if;
+      update public.projects p set
+        creative_url = case when patch ? 'creative_url' then (patch ->> 'creative_url')::public.link else p.creative_url end,
+        examples_url = case when patch ? 'examples_url' then (patch ->> 'examples_url')::public.link else p.examples_url end,
+        raw_url    = case when patch ? 'raw_url' then (patch ->> 'raw_url')::public.link else p.raw_url end,
+        raw_url_2  = case when patch ? 'raw_url_2' then (patch ->> 'raw_url_2')::public.link else p.raw_url_2 end,
+        split_work = p.split_work || jsonb_build_object(me.id::text, coalesce(p.split_work -> me.id::text, '{}') || mine
+          || case when not patch ? 'done' then '{}'::jsonb
+                  when (patch ->> 'done')::boolean then jsonb_build_object('edited_at', coalesce((p.split_work -> me.id::text ->> 'edited_at')::timestamptz, now()))
+                  else '{"edited_at": null}'::jsonb end)
+      where p.id = project and p.split @> jsonb_build_array(jsonb_build_object('editor_id', me.id));
+    end if;
   else
     update public.projects p set
       raw_url   = case when patch ? 'raw_url' then (patch ->> 'raw_url')::public.link else p.raw_url end,

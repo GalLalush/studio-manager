@@ -60,6 +60,9 @@ const ERR = {
   weak_password: "הסיסמה צריכה להיות באורך 8 תווים לפחות. אם היא ארוכה מספיק, כדאי לבחור סיסמה פחות נפוצה.",
   editor_not_advanced: "העורך הזה לא עושה אדוונס ופרימיום. צריך לבחור עורך אחר או לשנות את סוגי הסרטונים.",
   too_many_videos: "יש יותר סרטונים ברשימה מהכמות שנקבעה בפרויקט.",
+  split_same: "אותו עורך מופיע פעמיים בפרויקט. צריך לבחור עורך אחר.",
+  split_too_big: "אצל העורכים הנוספים יש יותר סרטונים מסוג מסוים ממה שיש בפרויקט. צריך קודם לעדכן את החלוקה בין העורכים.",
+  split_all: "לעורך הראשי צריך להישאר לפחות סרטון אחד. אם הכול עובר לעורך אחר, פשוט מחליפים את העורך.",
   "42501": "אין לך הרשאה לפעולה הזו.",
   "23503": "אי אפשר למחוק, כי יש פרויקטים שמשתמשים בזה.",
   "23505": "כבר קיים שם כזה.",
@@ -336,6 +339,21 @@ const n = (p, s) => p["n_" + s];
 const classified = (p) => STYLE_KEYS.reduce((t, s) => t + n(p, s), 0);
 const stylesText = (p) => STYLE_KEYS.filter((s) => n(p, s)).map((s) => `${n(p, s)} ${STYLES[s]}`).join(", ");
 
+/* חלוקה לעורכים נוספים: לעורך הראשי נשאר תמיד מה שלא חולק */
+const total4 = (x) => STYLE_KEYS.reduce((t, s) => t + (n(x, s) || 0), 0);
+const rest = (p) => {
+  const l = p.split || [];
+  return { ...p, videos_total: p.videos_total - sum(l, total4), ...Object.fromEntries(STYLE_KEYS.map((s) => ["n_" + s, n(p, s) - sum(l, (x) => n(x, s))])) };
+};
+const shareWork = (p, x) => ({ edited_url: null, edited_at: null, videos: [], links: [], notes: "", ...p.split_work?.[x.editor_id] });
+const edited = (p) => !!p.edited_at && (p.split || []).every((x) => shareWork(p, x).edited_at);
+const editedOn = (p) => (edited(p) ? [p.edited_at, ...p.split.map((x) => shareWork(p, x).edited_at)].map((d) => new Date(d).toISOString().slice(0, 10)).sort().pop() : null);
+const hasEditor = (p, id) => p.editor_id === id || p.split.some((x) => x.editor_id === id);
+const editorNames = (p) => [p.editor_id, ...p.split.map((x) => x.editor_id)].map(nameOf).filter(Boolean);
+const folders = (p) => [{ who: nameOf(p.editor_id), url: p.edited_url, videos: p.videos }, ...p.split.map((x) => ({ who: nameOf(x.editor_id), url: shareWork(p, x).edited_url, videos: shareWork(p, x).videos }))];
+const folderLinks = (p, name) => folders(p).filter((x) => x.url).map((x, i) => link(x.url, i || p.split.length ? `${name}, ${x.who || "עורך ראשי"}` : name));
+const splitPay = (x) => (x.pay_manual ? x.pay : listEditor(x));
+
 // מחירון, לתצוגה לפני שמירה. הסכום שנשמר מחושב במסד הנתונים.
 const unitPrice = (sup, total, s) => {
   const pack = total >= 10 ? 10 : 5;
@@ -353,8 +371,8 @@ const creativeSet = (p) => p.no_creative || !!p.creative_on || !!p.creative_url;
 const creativeDone = (p) => p.no_creative || !!p.creative_url || (!!p.creative_on && p.creative_on < today());
 const shootSet = (p) => !!p.shoot_on || !!p.raw_url;
 const shot = (p) => !!p.raw_url || (!!p.shoot_on && plusDays(p.shoot_on, p.shoot_days - 1) < today());
-const late = (p) => !!p.deadline && p.deadline < today() && !p.edited_at;
-const closed = (p) => !!p.edited_at && p.paid;
+const late = (p) => !!p.deadline && p.deadline < today() && !edited(p);
+const closed = (p) => edited(p) && p.paid;
 
 // שם השלב, איך בודקים שעבר, ומה מחכים לו כשהוא הבא בתור
 const STEPS = [
@@ -364,7 +382,7 @@ const STEPS = [
   ["צולם", shot, "מחכה לצילום"],
   ["חומרים עלו", (p) => !!p.raw_url, "מחכה לחומרים"],
   ["עורך שובץ", (p) => !!p.editor_id, "לשבץ עורך"],
-  ["נערך", (p) => !!p.edited_at, "בעריכה"],
+  ["נערך", edited, "בעריכה"],
   ["שולם", (p) => p.paid, "מחכה לתשלום"],
 ];
 const stageOf = (p) => (STEPS.find(([, ok]) => !ok(p)) || [, , "הושלם"])[2];
@@ -375,8 +393,8 @@ const FILTERS = {
   no_shoot: ["לא תואם צילום", (p) => !shootSet(p)],
   shoot: ["לא צולם", (p) => !shot(p)],
   raw: ["צולם וחסרים חומרים", (p) => shot(p) && !p.raw_url],
-  editor: ["מחכה לשיבוץ עורך", (p) => !!p.raw_url && !p.editor_id && !p.edited_at],
-  editing: ["בעריכה", (p) => !!p.raw_url && !!p.editor_id && !p.edited_at],
+  editor: ["מחכה לשיבוץ עורך", (p) => !!p.raw_url && !p.editor_id && !edited(p)],
+  editing: ["בעריכה", (p) => !!p.raw_url && !!p.editor_id && !edited(p)],
   late: ["עריכה באיחור", late],
   unpaid: ["לא שולם", (p) => !p.paid],
 };
@@ -394,7 +412,7 @@ const chips = (p) => {
     miss > 0 && h("span", { class: "chip miss" }, miss === p.videos_total ? "לבחור סוגים" : `חסר סוג ל-${miss}`)];
 };
 const deadlineTone = (p) => {
-  if (p.edited_at || !p.deadline) return "";
+  if (edited(p) || !p.deadline) return "";
   if (p.deadline < today()) return "late";
   return p.deadline <= plusDays(today(), 2) ? "near" : "";
 };
@@ -501,7 +519,7 @@ function clientsPage(main) {
     const latest = (c) => (byClient.get(c.id) || []).reduce((a, p) => (!a || p.month > a.month || (p.month === a.month && p.created_at > a.created_at) ? p : a), null);
     const supplierGroup = (c) => { const p = latest(c); return p && oneInvoice(p) ? supplierOf(p.supplier_id) : ""; };
     const list = S.clients.map((c) => {
-      const mine = (byClient.get(c.id) || []).filter((p) => (!f.editor || p.editor_id === f.editor) && (!f.stage || (!closed(p) && FILTERS[f.stage][1](p))));
+      const mine = (byClient.get(c.id) || []).filter((p) => (!f.editor || hasEditor(p, f.editor)) && (!f.stage || (!closed(p) && FILTERS[f.stage][1](p))));
       return { c, open: mine.filter((p) => !closed(p) || f.editor).sort((a, b) => (a.deadline || "9") < (b.deadline || "9") ? -1 : 1), hit: mine.length };
     }).filter((x) => matches(S.q, x.c.name, x.c.phone, x.c.email, x.c.tax_id, x.c.occupation, supplierGroup(x.c)) && ((!f.editor && !f.stage) || x.hit))
       .sort((a, b) => he(a.c.name, b.c.name));
@@ -547,7 +565,7 @@ function clientsPage(main) {
           td("פרויקטים פתוחים", "full", open.length ? h("div", { class: "minis" }, open.map((p) => {
             const e = by(S.staff, p.editor_id);
             return h("button", { type: "button", class: "mini " + (e ? "c" + e.color : ""), onclick: () => projectPanel(p) },
-              h("b", {}, stageOf(p)), h("span", {}, [monthName(p.month), e?.name, p.deadline && !p.edited_at && "דדליין " + fmt(p.deadline)].filter(Boolean).join(" · ")));
+              h("b", {}, stageOf(p)), h("span", {}, [monthName(p.month), editorNames(p).join(" + "), p.deadline && !edited(p) && "דדליין " + fmt(p.deadline)].filter(Boolean).join(" · ")));
           })) : none()),
           td("", "full end", h("button", { type: "button", class: "btn small", onclick: () => projectPanel(null, c.id) }, "פתיחת פרויקט")))];
       }))));
@@ -632,7 +650,7 @@ function projectsPage(main) {
     clear.hidden = !S.q && !Object.values(f).some(Boolean);
     const base = S.projects.filter((p) => {
       const c = clientOf(p);
-      return matches(S.q, c.name, c.occupation, c.phone) && (!f.editor || p.editor_id === f.editor) && (!f.photographer || p.photographer_id === f.photographer)
+      return matches(S.q, c.name, c.occupation, c.phone) && (!f.editor || hasEditor(p, f.editor)) && (!f.photographer || p.photographer_id === f.photographer)
         && (!f.supplier || p.supplier_id === f.supplier) && (!f.style || n(p, f.style) > 0)
         && (S.allMonths || p.month === S.month || (p.month < S.month && !closed(p)));
     });
@@ -665,7 +683,7 @@ function projectsPage(main) {
 }
 
 const editorOptions = (p) => editors().filter((e) => e.active || e.id === p.editor_id)
-  .map((e) => { const off = !e.advanced && p.n_advanced + p.n_premium > 0; return [e.id, e.name + (off ? " (לא עושה אדוונס ופרימיום)" : ""), off && e.id !== p.editor_id]; });
+  .map((e) => { const off = !e.advanced && rest(p).n_advanced + rest(p).n_premium > 0, dup = (p.split || []).some((x) => x.editor_id === e.id); return [e.id, e.name + (dup ? " (עורך נוסף כאן)" : off ? " (לא עושה אדוונס ופרימיום)" : ""), (off || dup) && e.id !== p.editor_id]; });
 
 function projectTable(list) {
   return h("div", { class: "sheet" }, h("table", { class: "projects" },
@@ -689,10 +707,14 @@ function projectTable(list) {
           if (got) patch(p.id, got, "סוגי הסרטונים עודכנו");
         } }, h("b", {}, p.videos_total), chips(p))),
         td("יום צילום וצלם", "g", date(p.shoot_on), h("small", {}, [nameOf(p.photographer_id) || "בלי צלם", p.shoot_days > 1 && `${p.shoot_days} ימים`].filter(Boolean).join(" · "))),
-        td("עורך", "g tint", select("עורך של " + c.name, p.editor_id, [["", "לבחור"], ...editorOptions(p)], (v) => patch(p.id, { editor_id: v || null }, v ? `${c.name} עבר אל ${nameOf(v)}` : "השיבוץ בוטל"), "who-edits")),
+        td("עורך", "g tint", select("עורך של " + c.name, p.editor_id, [["", "לבחור"], ...editorOptions(p)], (v) => patch(p.id, { editor_id: v || null }, v ? `${c.name} עבר אל ${nameOf(v)}` : "השיבוץ בוטל"), "who-edits"),
+          p.editor_id && h("button", { type: "button", class: "splitbtn", title: "חלוקת הסרטונים בין כמה עורכים", onclick: async () => {
+            const got = await splitDialog(p);
+            if (got) patch(p.id, got, got.split.length ? "החלוקה נשמרה" : "כל הסרטונים אצל עורך אחד");
+          } }, p.split.length ? p.split.map((x) => h("span", { class: "chip c" + (by(S.staff, x.editor_id)?.color ?? 0) }, `+ ${nameOf(x.editor_id)}: ${total4(x)}`)) : "+ עורך נוסף")),
         td("דדליין", "", deadlineCell(p)),
         td("חומרים", "", p.raw_url || p.raw_url_2 ? h("div", { class: "links" }, p.raw_url && link(p.raw_url, "גולמי"), p.raw_url_2 && link(p.raw_url_2, "נוסף")) : none()),
-        td("ערוך", p.edited_at ? "good" : "", linkOr(p.edited_url, "תיקייה")),
+        td("ערוך", edited(p) ? "good" : "", folders(p).some((x) => x.url) ? h("div", { class: "links" }, folderLinks(p, "תיקייה")) : none()),
         td("לפני מע״מ", "g date", p.price ? money(p.price) : none("לא חושב")),
         td("מצב תשלום", p.paid ? "good" : "bad", h("button", { type: "button", class: "st " + (p.paid ? "ok" : "no"), onclick: () => togglePaid(p) }, p.paid ? "שולם" : "לא שולם"),
           p.paid && h("small", {}, fmt(p.paid_on))),
@@ -737,6 +759,68 @@ function stylesDialog(total, p) {
   });
 }
 
+const styleCount = (x) => count(total4(x), "סרטון אחד", "סרטונים");
+// חלוקת הסרטונים בין עורכים. מחזיר split ו-editor_which, או כלום אם בוטל.
+async function splitDialog(p) {
+  if (!classified(p)) {
+    toast("קודם בוחרים את סוגי הסרטונים, כי לפיהם מחושב התשלום לכל עורך.");
+    const got = await stylesDialog(p.videos_total, p);
+    if (!got || !STYLE_KEYS.some((s) => got["n_" + s])) return null;
+    const next = await splitDialog({ ...p, ...got });
+    return next && { ...got, ...next };
+  }
+  return new Promise((done) => {
+    const blank = () => ({ editor_id: "", n_basic: 0, n_classic: 0, n_advanced: 0, n_premium: 0, which: "", pay: null, pay_manual: false, paid_on: null });
+    const l = p.split.length ? structuredClone(p.split) : [blank()];
+    const used = STYLE_KEYS.filter((s) => n(p, s) > 0);
+    let out = null;
+    const list = h("div", { class: "shares" }), left = h("div", { class: "chipline", "aria-live": "polite" }), err = h("p", { class: "err", role: "alert" });
+    const main = nameOf(p.editor_id) || "העורך הראשי";
+    const which = text("", p.editor_which, { maxlength: 500, "aria-label": "אילו סרטונים אצל " + main, placeholder: "אילו סרטונים? למשל: 1 עד 7" });
+    let refreshers = [];
+    const draw = () => { err.textContent = ""; const m = rest({ ...p, split: l }); left.replaceChildren(h("b", {}, count(m.videos_total, "סרטון אחד", "סרטונים")), ...chips(m).flat().filter(Boolean)); refreshers.forEach((f) => f()); };
+    const build = () => {
+      refreshers = [];
+      list.replaceChildren(...l.map((x, i) => {
+        const who = h("span"), pay = h("small", {});
+        const drawWho = () => who.replaceChildren(select("עורך נוסף", x.editor_id, [["", "לבחור עורך"], ...editors().filter((e) => (e.active || e.id === x.editor_id) && e.id !== p.editor_id)
+          .map((e) => { const no = !e.advanced && x.n_advanced + x.n_premium > 0, dup = l.some((y) => y !== x && y.editor_id === e.id); return [e.id, e.name + (no ? " (לא עושה אדוונס ופרימיום)" : dup ? " (כבר בחלוקה)" : ""), (no || dup) && e.id !== x.editor_id]; })],
+          (v) => { Object.assign(x, { editor_id: v, paid_on: null, pay: null, pay_manual: false }); draw(); }));
+        const rows = used.map((s) => {
+          const free = () => n(p, s) - sum(l, (y) => (y === x ? 0 : n(y, s)));
+          const set = (v) => { x["n_" + s] = Math.max(0, Math.min(Math.trunc(v) || 0, free())); draw(); };
+          const inp = h("input", { type: "number", min: 0, inputmode: "numeric", "aria-label": `${STYLES[s]} לעורך נוסף ${i + 1}`, onchange: () => set(Number(inp.value)), onfocus: () => inp.select() });
+          const plus = h("button", { type: "button", class: "btn", "aria-label": "עוד " + STYLES[s], onclick: () => set(n(x, s) + 1) }, "+");
+          const minus = h("button", { type: "button", class: "btn", "aria-label": "פחות " + STYLES[s], onclick: () => set(n(x, s) - 1) }, "−");
+          refreshers.push(() => { inp.value = n(x, s); plus.disabled = n(x, s) >= free(); minus.disabled = !n(x, s); });
+          return h("div", { class: "step" }, h("span", { class: "chip s-" + s }, STYLES[s]), minus, inp, plus, h("small", {}, `מתוך ${n(p, s)}`));
+        });
+        refreshers.push(() => { drawWho(); pay.textContent = total4(x) ? `${styleCount(x)}, תשלום ${money(splitPay(x))}` : ""; });
+        const note = text("", x.which, { maxlength: 500, "aria-label": `אילו סרטונים לעורך נוסף ${i + 1}`, placeholder: "אילו סרטונים? למשל: 8, 9 ו-10", oninput: () => { x.which = note.value; } });
+        return h("section", { class: "share" }, h("div", { class: "sharehead" }, who, h("button", { type: "button", class: "btn small danger", onclick: () => { l.splice(i, 1); build(); } }, "הסרה")),
+          h("div", { class: "steps" }, rows), note, pay);
+      }));
+      draw();
+    };
+    const d = dialog("pop", h("form", { novalidate: true, onsubmit: (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const bad = l.some((x) => !x.editor_id) ? "צריך לבחור עורך, או להסיר את השורה." : l.some((x) => !total4(x)) ? "צריך לבחור כמה סרטונים מקבל כל עורך נוסף."
+        : rest({ ...p, split: l }).videos_total < 1 ? ERR.split_all
+        : l.some((x) => x.editor_id === p.editor_id) ? ERR.split_same
+        : l.some((x) => x.n_advanced + x.n_premium > 0 && !by(S.staff, x.editor_id)?.advanced) ? ERR.editor_not_advanced : "";
+      if (bad) { err.textContent = bad; return; }
+      out = { split: l.map((x) => ({ ...x, which: x.which.trim(), pay: splitPay(x) })), editor_which: l.length ? which.value.trim() : "" };
+      d.close();
+    } },
+      h("h2", {}, "חלוקה בין עורכים"), h("p", { class: "sub" }, "מה שעובר לעורך נוסף יורד אוטומטית מהעורך הראשי, גם בתשלום."),
+      list, h("button", { type: "button", class: "btn small", onclick: () => { l.push(blank()); build(); } }, "הוספת עוד עורך"),
+      h("section", { class: "share main" }, h("b", {}, `נשאר אצל ${main}`), left, which), err,
+      h("div", { class: "row" }, h("button", { type: "submit", class: "btn main" }, "אישור"), h("button", { type: "button", class: "btn", onclick: () => d.close() }, "ביטול"))));
+    d.addEventListener("close", () => done(out));
+    build();
+  });
+}
+
 function projectPanel(p, clientId) {
   const isNew = !p;
   const first = S.suppliers[0];
@@ -744,8 +828,9 @@ function projectPanel(p, clientId) {
     client_id: clientId || "", month: S.allMonths ? thisMonth() : S.month, supplier_id: first?.id || null, no_creative: false, videos_total: first?.default_videos || 5,
     n_basic: 0, n_classic: 0, n_advanced: 0, n_premium: 0, shoot_days: 1, shoot_location: "", videos: [], price: 0, vat: S.settings[0]?.vat ?? 18,
     price_manual: false, editor_pay_manual: false, photographer_pay_manual: false, paid: false, notes: "", links: [], editor_notes: "",
+    split: [], split_work: {}, editor_which: "",
   };
-  const cur = { ...p };
+  const cur = { ...p, split: structuredClone(p.split) };
   const c = by(S.clients, p.client_id);
   let touchedTotal = !isNew, autoDeadline = !p.deadline || (p.shoot_on && p.deadline === plusDays(p.shoot_on, 7));
 
@@ -777,25 +862,43 @@ function projectPanel(p, clientId) {
     const auto = h("b", { class: "sumline" });
     const el = h("div", { class: "field" }, h("span", {}, label), auto, inp, h("label", { class: "check" }, cb, "סכום ידני"));
     return { el, draw() {
-      const same = !isNew && STYLE_KEYS.every((s) => n(cur, s) === n(p, s)) && cur.videos_total === p.videos_total && (key !== "price" || cur.supplier_id === p.supplier_id) && !p[manual];
+      const same = !isNew && STYLE_KEYS.every((s) => n(cur, s) === n(p, s)) && cur.videos_total === p.videos_total && (key !== "price" || cur.supplier_id === p.supplier_id) && (key !== "editor_pay" || STYLE_KEYS.every((s) => n(rest(cur), s) === n(rest(p), s))) && !p[manual];
       if (!cur[manual]) cur[key] = same ? p[key] : calc(cur);
       inp.hidden = !cur[manual]; auto.hidden = cur[manual];
       auto.textContent = cur[key] == null ? "אין תעריף, צריך סכום ידני" : money(cur[key]);
     } };
   };
   const price = amount("price", "כמה הלקוח צריך לשלם, לפני מע״מ", listPrice);
-  const ePay = amount("editor_pay", "תשלום לעורך", listEditor);
+  const ePay = amount("editor_pay", p.split.length ? "תשלום לעורך הראשי" : "תשלום לעורך", (x) => listEditor(rest(x)));
   const pPay = amount("photographer_pay", "תשלום לצלם", listPhotographer);
   const gross = h("p", { class: "wide sub" });
+  const splitLine = h("div", { class: "chipline" }), splitBtn = h("button", { type: "button", class: "btn", onclick: async () => {
+    const got = await splitDialog({ ...cur, editor_id: editorBox.firstChild.value || null });
+    if (got) { Object.assign(cur, got); ui.touch(); draw(); drawPays(); }
+  } });
+  // תשלום לכל עורך נוסף: אוטומטי, אלא אם נכתב סכום אחר
+  const sharePays = h("div", { class: "wide shares" });
+  const drawPays = () => sharePays.replaceChildren(...cur.split.map((x) => {
+    const name = nameOf(x.editor_id);
+    const inp = h("input", { type: "number", min: 0, step: "0.01", inputmode: "decimal", "aria-label": "סכום ידני ל" + name, value: x.pay_manual ? x.pay : "", placeholder: String(x.pay_manual ? listEditor(x) : x.pay ?? listEditor(x)),
+      oninput: () => { x.pay_manual = inp.value !== ""; x.pay = x.pay_manual ? Number(inp.value) : listEditor(x); } });
+    const on = h("input", { type: "date", "aria-label": `שולם ל${name} בתאריך`, value: x.paid_on || "", oninput: () => { x.paid_on = on.value || null; } });
+    return h("section", { class: "share pays" }, field(`תשלום ל${name}, ריק = אוטומטי`, inp), field(`שולם ל${name} בתאריך`, on));
+  }));
   const draw = () => {
+    const mainRest = rest(cur);
+    splitBtn.textContent = cur.split.length ? "עריכת החלוקה" : "הוספת עורך נוסף";
+    splitLine.replaceChildren(...cur.split.length ? [h("span", { class: "chip" }, `${nameOf(editorBox.firstChild?.value ?? p.editor_id) || "עורך ראשי"}: ${mainRest.videos_total}`),
+      ...cur.split.map((x) => h("span", { class: "chip c" + (by(S.staff, x.editor_id)?.color ?? 0) }, `${nameOf(x.editor_id)}: ${total4(x)} (${stylesText(x)})${x.which ? ", " + x.which : ""}`))] : [h("span", { class: "sub" }, "כל הסרטונים אצל עורך אחד")]);
     const over = classified(cur) - cur.videos_total;
     styleBox.replaceChildren(...chips(cur).flat().filter(Boolean));
     const s = by(S.suppliers, cur.supplier_id);
     hint.textContent = over > 0 ? `סומנו ${classified(cur)} סרטונים, אבל הכמות היא ${cur.videos_total}. צריך לעדכן את הסוגים.`
+      : cur.split.length && (mainRest.videos_total < 1 || STYLE_KEYS.some((k) => n(mainRest, k) < 0)) ? "החלוקה בין העורכים כבר לא מתאימה לכמויות. צריך לעדכן אותה בחלק של העריכה."
       : s?.only_tens && cur.videos_total % 10 ? `אצל ${s.name} יש רק חבילות של 10.` : "";
     hint.hidden = !hint.textContent;
     const was = editorBox.firstChild?.value ?? p.editor_id ?? "";
-    editorBox.replaceChildren(select("עורך", was, [["", "עוד לא נבחר"], ...editorOptions({ ...cur, editor_id: was })], () => {}));
+    editorBox.replaceChildren(select("עורך", was, [["", "עוד לא נבחר"], ...editorOptions({ ...cur, editor_id: was })], () => draw()));
     [price, ePay, pPay].forEach((x) => x.draw());
     gross.textContent = `כולל מע״מ ${Number(cur.vat)}%: ${money(round((cur.price || 0) * (1 + cur.vat / 100)))}`;
   };
@@ -823,13 +926,18 @@ function projectPanel(p, clientId) {
       linkField("raw_url", "קישור לחומר הגולמי", p.raw_url), linkField("raw_url_2", "חומר גולמי נוסף", p.raw_url_2)),
     h("section", { class: "sec" }, h("h3", {}, "עריכה"),
       field("עורך", editorBox), field("דדליין (שבוע מיום הצילום)", deadline),
-      linkField("edited_url", "קישור לתיקייה הערוכה", p.edited_url), box("edited", !!p.edited_at, "העריכה הסתיימה"),
+      h("div", { class: "field wide" }, h("span", {}, "חלוקה בין עורכים"), splitLine, h("div", {}, splitBtn)),
+      linkField("edited_url", "קישור לתיקייה הערוכה", p.edited_url), box("edited", !!p.edited_at, p.split.length ? `העריכה של ${nameOf(p.editor_id) || "העורך הראשי"} הסתיימה` : "העריכה הסתיימה"),
+      p.split.map((x) => { const w = shareWork(p, x), name = nameOf(x.editor_id); return h("section", { class: "wide share" }, h("b", {}, "החלק של " + name),
+        w.notes && h("p", { class: "pre" }, w.notes),
+        h("div", { class: "links" }, w.videos.filter((v) => v.url).map((v, i) => link(v.url, v.title || `סרטון ${i + 1}`)), w.links.map((v, i) => link(v.url, v.title || `קישור ${i + 1}`))),
+        linkField("su_" + x.editor_id, "קישור לתיקייה הערוכה, " + name, w.edited_url), box("se_" + x.editor_id, !!w.edited_at, `העריכה של ${name} הסתיימה`)); }),
       videoList(p.videos), linkList(p.links), notesField(p.editor_notes, "הערות משותפות עם העורך")),
     h("section", { class: "sec" }, h("h3", {}, "תשלום של הלקוח"), price.el,
       h("div", { class: "field" }, h("span", {}, "שולם?"), h("label", { class: "check" }, h("input", { type: "checkbox", name: "paid", checked: p.paid }), "שולם")),
       gross, field("תאריך תשלום", dateInput("paid_on", p.paid_on)),
       linkField("payment_url", "קישור לתשלום", p.payment_url), linkField("invoice_url", "קישור לחשבונית מס", p.invoice_url)),
-    h("section", { class: "sec" }, h("h3", {}, "תשלום לצוות"), ePay.el, pPay.el,
+    h("section", { class: "sec" }, h("h3", {}, "תשלום לצוות"), ePay.el, pPay.el, sharePays,
       field("שולם לעורך בתאריך", dateInput("editor_paid_on", p.editor_paid_on)), field("שולם לצלם בתאריך", dateInput("photographer_paid_on", p.photographer_paid_on))),
     h("section", { class: "sec" }, h("h3", {}, "הערות פרטיות, רק אתה רואה"), h("textarea", { class: "wide", name: "notes", rows: 3, maxlength: 5000, "aria-label": "הערות", value: p.notes })),
   ], {
@@ -851,6 +959,20 @@ function projectPanel(p, clientId) {
       row.shoot_days = Math.trunc(Number(f.shoot_days.value)) || 1;
       if (row.shoot_days < 1 || row.shoot_days > 60) throw show("מספר ימי הצילום לא תקין.");
       row.editor_id = editorBox.firstChild.value || null;
+      const left = rest(cur);
+      if (cur.split.length && (left.videos_total < 1 || STYLE_KEYS.some((k) => n(left, k) < 0))) throw show("החלוקה בין העורכים לא מתאימה לכמויות. צריך לעדכן אותה.");
+      if (cur.split.some((x) => x.editor_id === row.editor_id)) throw show(ERR.split_same);
+      if (cur.split.some((x) => x.pay_manual && !(x.pay >= 0))) throw show("אחד הסכומים לעורכים לא תקין.");
+      row.split = cur.split;
+      row.editor_which = cur.editor_which;
+      // רק מה ששונה כאן נשמר, מעל הנתונים העדכניים של העורך
+      const works = {};
+      for (const x of p.split.filter((y) => cur.split.some((z) => z.editor_id === y.editor_id))) {
+        const w = shareWork(p, x), url = readLink(f, "su_" + x.editor_id), fin = f["se_" + x.editor_id].checked, d = {};
+        if (url !== w.edited_url) d.edited_url = url;
+        if (fin !== !!w.edited_at) d.edited_at = fin ? new Date().toISOString() : null;
+        if (Object.keys(d).length) works[x.editor_id] = d;
+      }
       row.photographer_id = photographer.value || null;
       row.edited_at = f.edited.checked ? p.edited_at || new Date().toISOString() : null;
       row.videos = readVideos(f, row.videos_total);
@@ -864,6 +986,10 @@ function projectPanel(p, clientId) {
         }
       }
       const part = isNew ? { ...row, client_id: cid } : changedOnly(row, p);
+      if (Object.keys(works).length) {
+        const now = must(await sb.from("projects").select("split_work").eq("id", p.id).single()).split_work;
+        part.split_work = { ...now, ...Object.fromEntries(Object.entries(works).map(([id, d]) => [id, { ...now[id], ...d }])) };
+      }
       const occ = occupation.value.trim();
       if (Object.keys(part).length) await saveRow("projects", p.id, part);
       if (occ !== (by(S.clients, cid)?.occupation || "")) await saveRow("clients", cid, { occupation: occ });
@@ -876,6 +1002,7 @@ function projectPanel(p, clientId) {
       } }, "מחיקה")],
   });
   draw();
+  drawPays();
 }
 
 // רשימת הסרטונים הערוכים: שם, סוג וקישור לכל סרטון
@@ -943,6 +1070,7 @@ const FIELD_NAMES = {
   photographer_id: "צלם", shoot_days: "ימי צילום", shoot_on: "יום צילום", shoot_location: "מיקום", raw_url: "חומר גולמי", raw_url_2: "חומר גולמי נוסף",
   editor_id: "עורך", deadline: "דדליין", edited_url: "תיקייה ערוכה", edited_at: "סיום עריכה", videos: "קישורי סרטונים", links: "קישורים נוספים", editor_notes: "הערות העורך", price: "סכום ללקוח", vat: "מע״מ",
   paid: "שולם", paid_on: "תאריך תשלום", payment_url: "קישור לתשלום", invoice_url: "חשבונית מס", editor_pay: "תשלום לעורך", editor_paid_on: "שולם לעורך",
+  split: "עורכים נוספים", split_work: "עבודה של עורך נוסף", editor_which: "הסרטונים של העורך הראשי",
   photographer_pay: "תשלום לצלם", photographer_paid_on: "שולם לצלם", client_id: "לקוח",
 };
 async function historyDialog(p) {
@@ -957,6 +1085,8 @@ async function historyDialog(p) {
     if (v === "true" || v === "false") return v === "true" ? "כן" : "לא";
     if (/_url|_url_2/.test(k)) return "קישור";
     if (k === "videos" || k === "links") return `קישורים: ${JSON.parse(v).length}`;
+    if (k === "split") return JSON.parse(v).map((x) => `${nameOf(x.editor_id)}: ${stylesText(x)}, ${money(x.pay)}${x.paid_on ? " (שולם)" : ""}`).join(" + ") || "אין";
+    if (k === "split_work") return Object.entries(JSON.parse(v)).map(([id, w]) => `${nameOf(id)}: ${w.edited_at ? "הסתיים" : "בעבודה"}${w.edited_url ? ", יש תיקייה" : ""}${w.links?.length ? `, קישורים: ${w.links.length}` : ""}`).join(" + ") || "ריק";
     if (k === "month") return monthName(v);
     if (k === "edited_at") return new Date(v).toLocaleDateString("he-IL");
     if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return fmt(v);
@@ -972,22 +1102,31 @@ async function historyDialog(p) {
 /* ---------- עורכים וצלמים ---------- */
 
 // אותה תצוגה לאיש הצוות ולמנהל. אצל איש צוות הנתונים מגיעים מ-my_work, ואצל המנהל מהטבלאות.
-const asWork = (p, kind) => {
+// בפרויקט מחולק כל עורך רואה רק את החלק שלו.
+const worksOn = (p, kind, id) => (kind === "editor" ? hasEditor(p, id) : p.photographer_id === id);
+const asWork = (p, kind, id) => {
   const c = clientOf(p);
+  const base = { client_name: c.name, occupation: c.occupation, phone: c.phone };
+  const x = kind === "editor" && p.split.find((y) => y.editor_id === id);
+  if (x) {
+    const w = shareWork(p, x);
+    return { ...p, ...base, ...x, ...w, editor_notes: w.notes, videos_total: total4(x), pay_on: x.paid_on, split: [] };
+  }
+  if (kind === "editor") return { ...rest(p), ...base, which: p.editor_which, pay: p.editor_pay, pay_on: p.editor_paid_on, split: [] };
   return { ...p, client_name: c.name, occupation: c.occupation, phone: c.phone, pay: p[kind + "_pay"], pay_on: p[kind + "_paid_on"] };
 };
 function teamPage(main, kind) {
   const people = kind === "editor" ? editors() : photographers();
   const tabs = h("div", { class: "people", role: "group" }), box = h("div");
   S.draw = () => {
-    const show = people.map((x) => by(S.staff, x.id)).filter((x) => x && (x.active || S.projects.some((p) => p[kind + "_id"] === x.id)));
+    const show = people.map((x) => by(S.staff, x.id)).filter((x) => x && (x.active || S.projects.some((p) => worksOn(p, kind, x.id))));
     if (!show.length) return box.replaceChildren(empty("עוד אין אנשים כאן. מוסיפים אותם בהגדרות."));
     if (!show.some((x) => x.id === S.person[kind])) S.person[kind] = show[0].id;
-    const jobs = (x) => S.projects.filter((p) => p[kind + "_id"] === x.id);
+    const jobs = (x) => S.projects.filter((p) => worksOn(p, kind, x.id)).map((p) => asWork(p, kind, x.id));
     tabs.replaceChildren(...show.map((x) => h("button", { type: "button", class: "c" + x.color, "aria-pressed": String(S.person[kind] === x.id), onclick: () => { S.person[kind] = x.id; S.draw(); } },
       x.name, " ", h("b", {}, jobs(x).filter((p) => !workDone(p, kind)).length))));
     const me = by(show, S.person[kind]);
-    workView(box, kind, jobs(me).map((p) => asWork(p, kind)), me.color, (w) => projectPanel(by(S.projects, w.id)));
+    workView(box, kind, jobs(me), me.color, (w) => projectPanel(by(S.projects, w.id)));
   };
   main.append(tabs, box);
   S.draw();
@@ -1009,7 +1148,7 @@ function workView(box, kind, all, color, open) {
     .sort((a, b) => { const x = a[key] || "9", y = b[key] || "9"; return (x < y ? -1 : x > y ? 1 : he(a.client_name, b.client_name)) * (S.work === "done" ? -1 : 1); });
   const lateN = ed ? active.filter((p) => deadlineTone(p) === "late").length : 0;
   const stat = (t, v, cls) => h("div", { class: "stat " + (cls || "") }, h("span", {}, t), h("b", {}, v));
-  const video = (p) => h("span", { class: "styles still" }, h("b", {}, p.videos_total), chips(p).flat().filter((x) => x && !x.classList.contains("miss")));
+  const video = (p) => h("span", { class: "styles still" }, h("b", {}, p.videos_total), chips(p).flat().filter((x) => x && !x.classList.contains("miss")), p.which && h("small", { class: "which" }, p.which));
   const pay = (p) => td("תשלום", "g " + (p.pay_on ? "good" : ""), p.pay == null ? none("עוד לא נקבע") : h("b", { class: "date" }, money(p.pay)), h("small", {}, p.pay_on ? "שולם " + fmt(p.pay_on) : p.pay == null ? "" : "עוד לא שולם"));
   const who = (p) => h("td", { class: "who stripe" }, h("button", { type: "button", onclick: () => open(p) }, h("b", {}, p.client_name), h("span", {}, p.occupation)),
     h("button", { type: "button", class: "btn small edit", onclick: () => open(p) }, ed ? "עריכה והוספת קישורים" : "עריכה והעלאת קישור"));
@@ -1049,6 +1188,7 @@ function workPanel(w) {
   sidePanel(w.client_name, [
     h("section", { class: "sec" }, h("h3", {}, "פרטי העבודה"),
       row("תחום עיסוק", w.occupation || none()), row("סרטונים", h("span", { class: "styles still" }, h("b", {}, w.videos_total), chips(w).flat().filter((x) => x && !x.classList.contains("miss")))),
+      w.which && row("הסרטונים שלך", w.which),
       ed ? row("דדליין", deadlineCell(w)) : [row("תאריך צילומים", date(w.shoot_on)), row("טלפון", w.phone ? h("a", { href: "tel:" + w.phone.replace(/[^\d+]/g, ""), dir: "ltr" }, w.phone) : none())],
       row("תשלום", w.pay == null ? none("עוד לא נקבע") : money(w.pay)),
       !ed && [row("תסריטים", linkOr(w.creative_url, "פתיחה")), row("קישור סרטונים", linkOr(w.examples_url, "פתיחה"))]),
@@ -1066,7 +1206,7 @@ function workPanel(w) {
     save: async (f) => {
       const part = {};
       if (ed) {
-        const url = readLink(f, "edited_url"), videos = readVideos(f, w.videos_total);
+        const url = readLink(f, "edited_url"), videos = readVideos(f, Math.max(w.videos_total, w.videos.length));
         if (f.done.checked && !url && !videos.length) throw show("כדי לסיים צריך קישור לתיקייה הערוכה או לסרטונים.");
         for (const k of ["creative_url", "examples_url", "raw_url", "raw_url_2", "edited_url"]) { const u = readLink(f, k); if (u !== w[k]) part[k] = u; }
         const links = readLinks(f), note = f.editor_notes.value.trim();
@@ -1120,7 +1260,7 @@ const lines = (p) => STYLE_KEYS.filter((s) => n(p, s)).map((s) => {
   return !p.price_manual && listPrice(p) === Number(p.price) ? `${n(p, s)} ${STYLES[s]} × ${money(u)}` : `${n(p, s)} ${STYLES[s]}`;
 });
 function bill({ c, list, due }) {
-  const dates = (p) => [["קריאייטיב", p.creative_on], ["צילום", p.shoot_on], ["דדליין", p.deadline], ["נערך", p.edited_at?.slice(0, 10)], ["שולם", p.paid_on]].filter(([, d]) => d);
+  const dates = (p) => [["קריאייטיב", p.creative_on], ["צילום", p.shoot_on], ["דדליין", p.deadline], ["נערך", editedOn(p)], ["שולם", p.paid_on]].filter(([, d]) => d);
   return h("article", { class: "bill" },
     h("header", {}, h("button", { type: "button", class: "name", onclick: () => clientPanel(c) }, c.name),
       c.phone && h("a", { href: "tel:" + c.phone.replace(/[^\d+]/g, ""), dir: "ltr" }, c.phone),
@@ -1132,7 +1272,7 @@ function bill({ c, list, due }) {
       h("p", {}, p.videos_total + " סרטונים: ", lines(p).join(" + ") || "עוד לא נבחרו סוגים", " = ", h("b", {}, money(p.price)), p.price_manual && " (סכום ידני)"),
       classified(p) < p.videos_total && h("p", { class: "warn" }, `ל-${p.videos_total - classified(p)} סרטונים עוד אין סוג, ולכן הם לא בחישוב.`),
       h("p", { class: "sub" }, dates(p).map(([t, d]) => `${t} ${fmt(d)}`).join(" · ")),
-      h("div", { class: "links" }, p.edited_url && link(p.edited_url, "כל הסרטונים"), p.videos.map((v, i) => link(v.url, v.title || `סרטון ${i + 1}`)),
+      h("div", { class: "links" }, folderLinks(p, "כל הסרטונים"), folders(p).flatMap((x) => x.videos).filter((v) => v.url).map((v, i) => link(v.url, v.title || `סרטון ${i + 1}`)),
         p.payment_url && link(p.payment_url, "קישור תשלום"), p.invoice_url && link(p.invoice_url, "חשבונית מס"),
         h("button", { type: "button", class: "open", onclick: () => historyDialog(p) }, "תיעוד")))),
     due.length > 0 && h("footer", {}, h("button", { type: "button", class: "btn main", onclick: () => billDialog(c, due) }, "הודעת תשלום ללקוח")));
@@ -1148,7 +1288,7 @@ function supplierBill({ s, month, list, due }) {
     [h("div", { class: "sheet" }, h("table", {}, h("thead", {}, h("tr", {}, ["לקוח", "סרטונים", "שלב", "קישורים", "לפני מע״מ", "מצב"].map((t, i) => h("th", { class: i ? "" : "who" }, t)))),
       h("tbody", {}, list.map((p) => h("tr", {}, h("td", { class: "who" }, h("button", { type: "button", onclick: () => projectPanel(p) }, h("b", {}, clientOf(p).name), h("span", {}, clientOf(p).occupation))),
         td("סרטונים", "", h("span", { class: "styles still" }, h("b", {}, p.videos_total), chips(p))), td("שלב", "", stageOf(p)),
-        td("קישורים", "", h("div", { class: "links" }, p.edited_url && link(p.edited_url, "סרטונים"), h("button", { type: "button", class: "open", onclick: () => historyDialog(p) }, "תיעוד"))),
+        td("קישורים", "", h("div", { class: "links" }, folderLinks(p, "סרטונים"), h("button", { type: "button", class: "open", onclick: () => historyDialog(p) }, "תיעוד"))),
         td("לפני מע״מ", "date", money(p.price)),
         td("מצב", p.paid ? "good" : "bad", h("button", { type: "button", class: "st " + (p.paid ? "ok" : "no"), onclick: () => togglePaid(p) }, p.paid ? "שולם" : "לא שולם"))))),
       h("tfoot", {}, h("tr", {}, h("td", { class: "who" }, "סה״כ"), h("td", { class: "full", colspan: 5 }, `${money(net(list))} לפני מע״מ · מע״מ ${money(round(gross(list) - net(list)))} · `, h("b", {}, money(gross(list)))))))),
@@ -1196,7 +1336,7 @@ function billDialog(c, due, supplier) {
     try { u = cleanUrl(url.value); } catch { /* עוד באמצע הקלדה */ }
     msg.value = [`היי ${c.name}, זה הסיכום לתשלום${supplier ? " על " + monthName(due[0].month) : ""}:`, "",
       ...l.flatMap((p) => [`${supplier ? clientOf(p).name : monthName(p.month)}, ${p.videos_total} סרטונים${classified(p) ? ` (${stylesText(p)})` : ""}: ${money(p.price)}`,
-        ...(p.edited_url ? ["לצפייה: " + p.edited_url] : p.videos.map((v, i) => `${v.title || "סרטון " + (i + 1)}: ${v.url}`)), ""]),
+        ...folders(p).flatMap((x) => (x.url ? ["לצפייה: " + x.url] : x.videos.filter((v) => v.url).map((v, i) => `${v.title || "סרטון " + (i + 1)}: ${v.url}`))), ""]),
       `סה״כ לפני מע״מ: ${money(before)}`, `מע״מ: ${money(round(all - before))}`, `לתשלום: ${money(all)}`, ...(u ? ["", "קישור לתשלום: " + u] : [])].join("\n");
   };
   const keep = async () => {
@@ -1224,7 +1364,7 @@ function businessPage(main) {
   S.draw = () => {
     const list = S.projects.filter((p) => (S.year ? p.month.slice(0, 4) === S.month.slice(0, 4) : p.month === S.month));
     const mine = (p) => by(S.staff, p.photographer_id)?.is_admin;
-    const ed = (p) => (p.editor_id ? Number(p.editor_pay) || 0 : 0);
+    const ed = (p) => (p.editor_id ? Number(p.editor_pay) || 0 : 0) + sum(p.split, (x) => x.pay);
     const ph = (p) => (p.photographer_id && (S.ownShoots || !mine(p)) ? Number(p.photographer_pay) || 0 : 0);
     const inc = (p) => Number(p.price);
     const tot = (l) => ({ inc: sum(l, inc), ed: sum(l, ed), ph: sum(l, ph), get net() { return this.inc - this.ed - this.ph; } });
@@ -1237,9 +1377,9 @@ function businessPage(main) {
     const gaps = [noStyle && `בלי סוגי סרטונים: ${noStyle}`, noEditor && `בלי עורך: ${noEditor}`, noPhotographer && `בלי צלם: ${noPhotographer}`, noRate && `בלי תשלום לצלם: ${noRate}`].filter(Boolean);
     const clients = [...Map.groupBy(list, (p) => p.client_id)].map(([id, l]) => ({ c: by(S.clients, id), l, t: tot(l) })).filter((x) => x.c).sort((a, b) => b.t.net - a.t.net);
     const team = S.staff.map((s) => {
-      const k = s.kind, l = list.filter((p) => p[k + "_id"] === s.id);
-      const open = l.filter((p) => !p[k + "_paid_on"]);
-      return { s, k, l, open, all: sum(l, (p) => p[k + "_pay"]), due: sum(open, (p) => p[k + "_pay"]) };
+      const k = s.kind, l = list.filter((p) => worksOn(p, k, s.id)).map((p) => asWork(p, k, s.id));
+      const open = l.filter((p) => !p.pay_on);
+      return { s, k, l, open, all: sum(l, (p) => p.pay), due: sum(open, (p) => p.pay) };
     }).filter((x) => x.l.length && !(x.s.is_admin && !S.ownShoots));
     box.replaceChildren(
       h("div", { class: "stats" }, stat("הכנסות", money(all.inc), "", "נגבו " + money(sum(list.filter((p) => p.paid), inc))), stat("עורכים", money(all.ed)), stat("צלמים", money(all.ph)),
@@ -1252,15 +1392,20 @@ function businessPage(main) {
         h("tbody", {}, clients.map(({ c, l, t }) => h("tr", {}, h("td", { class: "who" }, h("button", { type: "button", onclick: () => (l.length === 1 ? projectPanel(l[0]) : clientPanel(c)) }, h("b", {}, c.name),
           h("span", {}, [...new Set(l.map((p) => supplierOf(p.supplier_id)).filter(Boolean))].join(", ")))),
           td("סרטונים", "date", sum(l, (p) => p.videos_total)), td("הכנסה", "date", money(t.inc)),
-          td("עורך", "date", money(t.ed), h("small", {}, [...new Set(l.map((p) => nameOf(p.editor_id)).filter(Boolean))].join(", "))),
+          td("עורך", "date", money(t.ed), h("small", {}, [...new Set(l.flatMap(editorNames))].join(", "))),
           td("צלם", "date", money(t.ph), h("small", {}, [...new Set(l.map((p) => nameOf(p.photographer_id)).filter(Boolean))].join(", "))),
           td("רווח", "date " + (t.net < 0 ? "bad" : "good"), h("b", {}, money(t.net))), td("אחוז", "date", pct(t) || none())))))) : empty("אין פרויקטים בתקופה הזו."),
       ...(team.length > 0 ? [h("h2", {}, "תשלומים לצוות"), h("div", { class: "list" }, team.map((x) => h("div", { class: "item c" + x.s.color },
         h("div", { class: "id" }, h("b", { class: "dot" }, x.s.name), h("span", {}, `${x.l.length === 1 ? "פרויקט אחד" : x.l.length + " פרויקטים"} · סה״כ ${money(x.all)}`)),
         x.due > 0 ? [h("b", { class: "date" }, "נשאר לשלם " + money(x.due)), h("button", { type: "button", class: "btn small", onclick: async () => {
           if (!await ask(`לסמן ששילמת ל${x.s.name}?`, `${money(x.due)} יסומנו כשולמו היום, והם יראו את זה בחלונית שלהם.`, "סימון כשולם")) return;
-          const ids = x.open.filter((p) => p[x.k + "_pay"] != null).map((p) => p.id);
-          try { must(await sb.from("projects").update({ [x.k + "_paid_on"]: today() }).in("id", ids)); toast("סומן"); } catch (e) { toast(say(e)); }
+          const got = x.open.filter((p) => p.pay != null).map((p) => by(S.projects, p.id)), main = got.filter((p) => p[x.k + "_id"] === x.s.id);
+          try {
+            if (main.length) must(await sb.from("projects").update({ [x.k + "_paid_on"]: today() }).in("id", main.map((p) => p.id)));
+            for (const p of got.filter((q) => !main.includes(q)))
+              must(await sb.from("projects").update({ split: p.split.map((y) => (y.editor_id === x.s.id ? { ...y, paid_on: today() } : y)) }).eq("id", p.id));
+            toast("סומן");
+          } catch (e) { toast(say(e)); }
           await sync();
         } }, "שולם")] : h("span", { class: "tag ok" }, "הכול שולם"))))] : []));
   };

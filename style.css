@@ -331,3 +331,17 @@ form.narrow{margin-top:10px}
   .panel header,.panel footer{padding-inline:16px}
 }
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
+
+/* חלוקה בין עורכים */
+.shares{display:grid;gap:12px}
+.shares:empty{display:none}
+.share{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.share.pays{grid-template-columns:1fr 1fr}
+.share .pre{white-space:pre-line;overflow-wrap:anywhere;margin:0}
+.share .links:empty{display:none}
+.sharehead{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.sharehead>span{flex:1}.sharehead select{width:100%}
+.splitbtn{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;padding:3px 2px;border:0;background:none;color:var(--mute);font:inherit;font-size:14px;cursor:pointer}
+.splitbtn:hover{text-decoration:underline}
+small.which{display:block;white-space:normal;overflow-wrap:anywhere;max-width:220px}
+.chipline .chip:not([class*="s-"]),.splitbtn .chip{background:var(--t,#e8ecf5);color:var(--c,inherit);white-space:normal;overflow-wrap:anywhere}
